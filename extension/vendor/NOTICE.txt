@@ -1,0 +1,7 @@
+Mediabunny 1.61.5 · MPL-2.0
+Unmodified official browser ES module bundle.
+https://github.com/Vanilagy/mediabunny
+https://registry.npmjs.org/mediabunny/-/mediabunny-1.61.5.tgz
+License: mediabunny-LICENSE.txt
+Complete corresponding source: mediabunny-1.61.5-source.tgz
+The extension uses encoded-packet copy only; no encoders, remote code, WASM, telemetry or library networking are enabled.

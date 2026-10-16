@@ -1,0 +1,28 @@
+# Video Catcher 1.20.8
+
+Chrome and Edge Manifest V3 extension for saving media sources detected on the current page. This repository contains the extension source, automated tests, synthetic test fixtures, and the security and test reports for v1.20.8.
+
+## Install
+
+1. Extract the supplied Video-Catcher-v1.20.8.zip installation archive.
+2. Open chrome://extensions in Chrome or edge://extensions in Edge.
+3. Turn on Developer mode, choose Load unpacked, and select the extracted folder containing manifest.json.
+
+The install archive is separate from this source-and-test bundle. The extension downloads media directly from the page's server/CDN; those servers can see the browser's public IP address. HTTPS does not hide that address. The extension does not bypass DRM or access restrictions.
+
+## Source layout
+
+- extension/ — installable extension source.
+- tests/ — Node and browser tests with synthetic fixtures.
+- SECURITY.ko.txt — security and privacy review.
+- TESTING.ko.txt — v1.20.8 verification scope and results.
+
+## Run tests
+
+Requires Node.js 22 or later. From this directory:
+
+    npm install
+    npm test
+    npm run test:browser
+
+Browser tests require the supported test browser setup described in TESTING.ko.txt. Synthetic fixtures are test data, not user media.

@@ -1,0 +1,95 @@
+영상 담기 · Video Catcher 1.20.8 — 테스트·검증 보고서
+패치 확인일: 2026-10-16
+
+1.20.8 변경 및 이번 실행 결과
+- 원본 페이지가 SPA `history` 갱신으로 같은 문서 안에서 URL만 변경될 때 `SOURCE_CHANGED`로 중단되던 경로를 수정했습니다. 상위 페이지·선택 플레이어의 `documentId`로 문서를 묶으며, 폐기 탭·진행 중 탐색·실제 문서/프레임 교체는 계속 거부합니다.
+- 저장 전 캐시 스캔과 키 캐시 확인은 검사 전후에 같은 문서 ID를 확인하고, 주소를 검사 목적으로 반환하지 않습니다. 확장 진단에는 `key-snapshot` 단계만 추가 허용했습니다.
+- `node --test tests/player-key-snapshot.test.mjs tests/player-key-snapshot-flow.test.mjs tests/source-routing.test.mjs tests/review-regressions.test.mjs tests/player-key.test.mjs tests/midstream-key.test.mjs tests/rotating-key.test.mjs tests/hls-crypto.test.mjs` — 69/69 통과. 같은 문서의 URL 변경, 진행 중 탐색 및 문서 교체, 키 스냅샷과 기존 AES 키 재확인 회귀를 포함합니다.
+- 전체 `node --test tests/*.test.mjs` — 165개 중 163개 통과, 2개 실패. `tests/core.test.mjs`와 `tests/diagnostic.test.mjs`의 loopback HTTP 픽스처는 제한된 환경에서 연결되지 않아 `NETWORK_FAILED`가 예상 fixture HTTP 결과 대신 발생했습니다. 전체 통과로 간주하지 않습니다.
+- Node.js v24.19.0에서 `extension/`·`tests/`의 `.js`/`.mjs`/`.cjs` 91개를 `node --check`로 확인하고 manifest/package JSON을 파싱했습니다. 통과했습니다.
+- manifest 최소 Chrome 버전 120, 권한, CSP, content scripts는 1.20.7과 동일합니다. Chrome/Edge 실제 UI 시험은 Playwright가 없어 수행하지 않았습니다.
+- 실사이트·계정·운영 프로필은 사용하지 않았습니다.
+
+1.20.7 변경 및 이번 실행 결과
+- 암호화 HLS 저장 전에 선언 ID별 메모리 키 캐시 스냅샷을 확인합니다. 미확인 첫 선언 위치는 누적 재생시간으로 계산하고, 사용자 진행 선택 전에는 HLS 미디어 요청을 시작하지 않습니다. 직접 저장 파일 선택창을 비동기 검사보다 먼저 열며, writer 생성과 첫 미디어 요청은 명시적인 진행 선택 뒤에 합니다.
+- MAIN-world 검사 응답은 선언 ID와 확인 상태만 반환합니다. 합성 플레이어 테스트로 정확한 구간 URL·순번·범위·IV 일치, 상태 전용 응답, 문서 불일치, 지원되지 않는 플레이어 구조의 ‘점검 불가’를 검사했습니다.
+- `node --test tests/player-key-snapshot.test.mjs tests/player-key-snapshot-flow.test.mjs tests/player-key.test.mjs tests/hls-crypto.test.mjs tests/midstream-key.test.mjs` — 40/40 통과. 선언 ID 분리·누적 시간·바이트 범위·정확한 URL/순번/range/IV 일치·상태만 반환·문서 불일치·미지원 내부 구조를 검사했습니다.
+- 전체 `node --test tests/*.test.mjs` — 162개 중 160개 통과, 2개 실패. `tests/core.test.mjs`와 `tests/diagnostic.test.mjs`의 기존 localhost HTTP fixture 요청이 제한된 환경에서 연결되지 않아 `NETWORK_FAILED`가 예상 `HTTP_403`/HTTP fixture 응답 대신 발생했습니다. 전체 통과로 간주하지 않습니다.
+- Node.js v24.19.0에서 extension의 `.js`/`.mjs` 전체 `node --check`, manifest/package JSON 파싱을 통과했습니다.
+- Chrome과 Edge 실행 파일은 있으나 `playwright` 모듈이 이 작업 사본에 설치되어 있지 않고 `npm` 명령도 사용할 수 없어 실제 확장 브라우저 시험은 하지 못했습니다. 브라우저 통합 테스트 도우미는 새 저장 전 확인 대화상자를 처리하도록 갱신했지만 실행하지 않았습니다. 테스트 브라우저를 열거나 사용자 프로필을 사용하지 않았습니다.
+- 설치 manifest의 최소 Chrome 버전은 120, 권한·CSP는 유지했습니다. 실제 사이트·계정·미디어 주소를 요청하지 않았습니다.
+
+1.20.6 변경 및 이번 실행 결과
+- 중간 구간에서 실패한 뒤 처음부터 다시 저장할 때 앞서 성공적으로 읽은 AES 키를 잃던 경로를 수정했습니다. 같은 저장 탭의 메모리 Map에 비추출 AES-CBC CryptoKey를 HLS 키 선언 ID와 URL별로 보관해 재시작에서 재사용합니다. 만료는 각 키 생성 뒤 10분이며, 성공·취소·새 재생목록·저장 탭 닫기 시 참조를 정리합니다. 저장소·진단·파일 기록이나 추가 키 URL 요청은 없습니다.
+- 실패 구간 키는 사용자가 ‘키 캐시 다시 확인’을 누른 뒤 원본 플레이어의 정확한 URL·순번·범위·IV 문맥과 대조해 얻습니다. 해당 키는 같은 재생목록의 같은 HLS 키 선언에서만 재사용합니다. 원본 Loader 경로는 추가하지 않았습니다.
+- `node --test tests/player-key.test.mjs tests/hls-crypto.test.mjs tests/hls-mp4.test.mjs` — 43/43 통과. 합성 MP4 테스트에서 첫 키 선언을 정상 수신한 뒤 두 번째 선언에서 실패시키고, 첫 키의 메모리 보존과 두 번째 키의 수동 재확인 후 키 주소를 다시 요청하지 않고 MP4 저장이 끝나는 것을 확인했습니다.
+- 전체 `node --test tests/*.test.mjs` — 154개 중 152개 통과, 2개 실패. `tests/core.test.mjs`와 `tests/diagnostic.test.mjs`의 localhost HTTP fixture가 이 제한된 환경에서 연결되지 않아 예상 HTTP 결과 대신 `NETWORK_FAILED`가 발생했습니다. 전체 통과로 간주하지 않습니다.
+- `node tests/player-key-browser-test.cjs` 실행은 `playwright` 모듈이 없어 브라우저가 시작되기 전에 중단됐습니다. Chrome/Edge에서 새 설치본을 직접 실행하는 통합 시험은 이번 패치에서 하지 못했습니다.
+- Node.js v24.19.0에서 `extension/`·`tests/` JavaScript 구문 검사, manifest/package JSON 파싱, `git diff --check` 통과. 실제 사이트·계정·영상·사용자 브라우저 프로필은 사용하지 않았습니다.
+
+1.20.4 변경 및 이전 결과
+- 암호화된 HLS 키 오류 뒤 ‘키 캐시 다시 확인’은 실패 구간의 정확한 재생목록 문맥으로 선택된 원본 문서의 기존 메모리만 최대 30초 다시 읽습니다. 키 URL 요청·플레이어 Loader·영구 저장은 추가하지 않습니다.
+- 이전 focused tests 19/19 통과. 이전 Chrome UI 실행은 Crashpad 문제로 확장 로드 전에 중단되어 통과로 보지 않았습니다.
+
+1.20.3 변경 및 이전 실행 결과
+- 선택된 HLS 프래그먼트의 이미 준비된 키를 URI 인덱스 갱신 뒤에도 구간·순번·범위·IV와 대조해 읽는 단위 테스트를 추가했습니다. 실패·불일치 시 키를 반환하지 않습니다.
+- encrypted-envelope/key-fetch에서 발생한 `HLS_PLAYER_KEY_NOT_READY`에만 사용자가 선택하는 원본 페이지 재시도를 표시합니다. 자동 fallback은 없고, 재시도는 처음부터 시작합니다. 재시도 요청은 기존 HTTPS·출처 승인·공개 주소·수동 리다이렉트 차단 정책을 사용하며, 키 재요청 Loader를 실행하지 않습니다.
+- 같은 출처 키 재시도는 브라우저 쿠키와 페이지 전체 Referer를 보낼 수 있음을 화면에 사전 표시합니다. 모의 page bridge 검사로 `credentials: same-origin`, `strict-origin-when-cross-origin`, `redirect: manual`, 공개 주소 pinning을 확인합니다.
+- 대상 단위 테스트: `node --test tests/hls-retry-policy.test.mjs tests/player-key.test.mjs tests/midstream-key.test.mjs tests/rotating-key.test.mjs tests/network-security.test.mjs tests/save-ui.test.mjs tests/source-routing.test.mjs tests/review-regressions.test.mjs tests/file-fallback.test.mjs` — 60/60 통과. 프래그먼트에 이미 있는 키, URI 갱신, URL·순번·범위·IV 불일치 거부, 키 재시도 가능 조건, same-origin 자격증명·Referer·수동 리다이렉트, DRM·요청 정책 거부를 확인했습니다.
+- 전체 테스트: `node --test tests/*.test.mjs` — 146개 중 144개 통과, 2개 실패. `tests/core.test.mjs`와 `tests/diagnostic.test.mjs`의 loopback HTTP 픽스처가 제한된 실행 환경에서 연결되지 않아 예상 HTTP 결과 대신 `NETWORK_FAILED`가 발생했습니다. 전체 통과로 간주하지 않습니다.
+- 수정된 JavaScript 구문, `manifest.json`/`package.json` 파싱, `git diff --check` 검사는 통과했습니다.
+- `tests/player-key-browser-test.cjs`에는 캐시 재확인 동작 시험을 추가했지만, 1.20.4에서는 브라우저 실행 파일이 없어 실행하지 못했습니다.
+- 아래 브라우저 시험 표와 이후 상세 결과는 1.20.0 기준선이며, 1.20.4에서 재실행한 결과가 아닙니다.
+
+1.20.0 기준선 결과 요약 (이번 1.20.3 패치에서 재실행하지 않음)
+- Node.js v24.19.0 구문 검사: `extension/` 및 `tests/`의 `.js`, `.mjs`, `.cjs` 전체 통과.
+- 단위·로컬 통합 테스트: `node --test tests/*.test.mjs` — 137/137 통과.
+- 실제 브라우저는 매번 비어 있는 임시 프로필에 확장을 로드했습니다. 테스트 파일/웹 응답은 직접 만든 합성 데이터입니다.
+- Chrome 155.0.8059.80: 요청 대상 차단·리다이렉트 중단, 동의 및 CDN 승인 흐름, 파일/HLS ZIP 저장, AES 키 캐시·미준비 처리, HLS MP4 회귀가 통과했습니다.
+- Edge 155.0.4283.45: 로컬/루프백 DNS 재결합 차단, 리다이렉트 중단, 사전 동의·새 출처 승인·작업 정리 검증이 통과했습니다.
+
+실행 환경
+- Windows 격리 테스트용 브라우저 프로필만 사용. 사용자의 기본 프로필/계정/사이트는 열지 않음.
+- Playwright는 연결된 Chrome/Edge 바이너리의 확장 로드 인터페이스로 확장을 로드했고, 원격 디버깅 TCP 포트는 열지 않음.
+- HTTPS처럼 보이는 `fixture.example.com` 테스트 주소는 Playwright의 요청 라우트로 차단된 상태에서 loopback 테스트 서버에 전달했습니다. 이 라우팅은 테스트 하네스에만 있으며 제품에 포함되지 않습니다.
+- 서버 응답 헤더/요청 카운터로 지정한 차단 사례를 확인했습니다. 외부 인터넷/운영 서버/실제 URL은 사용하지 않았습니다.
+
+실제 Chrome/Edge 브라우저 시험
+
+| 테스트 | Chrome 155 | Edge 155 | 확인 내용 |
+|---|---:|---:|---|
+| `tests/network-security-browser-test.cjs` | 통과 | 통과 | IPv4 loopback 및 공개 이름의 loopback 매핑이 확장·원본 페이지 경로에서 차단됨. 차단 대상 서버 요청 카운터 0. 동일 출처/교차 출처/다단계/loop/HTTPS→HTTP redirect는 첫 응답 뒤 다음 주소 요청 없음 |
+| `tests/security-flow-browser-test.cjs` | 통과 | 통과 | 저장 동의 전 HLS 요청 0. 신규 variant CDN 승인 전 요청 0, 승인 이후 다음 segment 호스트도 별도 승인 전 요청 0. 저장 버튼 전 segment 미요청. 저장 탭을 닫으면 job과 DNR session rule 정리 |
+| `tests/security-save-browser-test.cjs` | 통과 | 미실행 | 일반 파일 HTTPS 저장 결과가 합성 원본과 바이트 단위로 일치. 직접 요청에 합성 로그인 쿠키가 없음. HLS ZIP CRC 검사·TS 구간 바이트 일치·구간 전환 보존·원격 URL/가짜 토큰 메타데이터 없음 |
+| `tests/player-key-browser-test.cjs` | 통과 | 미실행 | 실제 hls.js 1.5.15 합성 AES H.264 재생, 기존 플레이어 캐시 키를 사용하는 ZIP 저장, MP4가 아닌 원본 ZIP, 키/토큰 session storage 미기록, 다른 확장 페이지의 키 접근 차단. AES 토큰 갱신 시 구간·순번·범위·IV 검증 |
+| `ROTATING_KEY=1 node tests/player-key-browser-test.cjs` | 통과 | 미실행 | 키 URL의 휘발 토큰이 바뀌어도 안정 매개변수·선택 구간이 일치할 때만 기존 캐시 키 사용. 잘못된 segment URL/range/IV는 실패하고 기존 파일 보존 |
+| `tests/midstream-key-browser-test.cjs` | 통과 | 미실행 | 원본 플레이어에 다음 AES 키가 없으면 해당 구간에서 `HLS_PLAYER_KEY_NOT_READY`; 플레이어의 추가 Loader 요청 0건; 재생 상태·기존 저장 파일 보존; 저장 탭 닫을 때 요청 규칙 정리 |
+| `tests/mp4-browser-test.cjs` | 통과 | 미실행 | TS·fMP4·B-frame·HEVC·무음·시간축 재설정·AES HLS를 재인코딩 없이 MP4로 저장; 이름·트랙 검사·직접/대체 저장·파일 확정·기존 파일 보존·취소. HTTP 403 이후 사용자가 ‘원본 페이지에서 다시 시도’를 선택할 때만 같은 출처 픽스처 쿠키가 전달되고, 첫 직접 요청은 쿠키 없이 실패 |
+
+브라우저 시험은 기존의 전체 UI/기능 스크립트 전부를 실행한 것이 아닙니다. 특히 Edge에서 파일/HLS ZIP/AES 저장 전체 회귀, Chrome/Edge 120–154 버전, 사용자 사이트별 로그인, 모든 코덱/플레이어는 검사하지 않았습니다. 기존 일부 브라우저 스크립트는 HTTP loopback 접근과 자동 fallback을 전제하여 v1.20 보안 정책에 그대로 적용하지 않았습니다.
+
+단위 테스트 범위
+- v1.20 전체 네트워크 정책의 URL·IPv4/IPv6/비표준 로컬 주소 판정, HTTP·키 HTTP 차단, origin allowlist, redirect 차단 및 공개 주소 공간 설정.
+- 직접 파일/HLS 요청이 실패·403·정책 거부·취소·부분 수신 뒤 다른 요청 경로로 자동 전환하지 않는지.
+- 원본 페이지 요청의 작업·문서 바인딩, same-origin 자격정보 설정, Referer를 출처로 제한, 정책 코드 유지.
+- AES 키 응답 검증·기존 플레이어 캐시의 정확한 구간 일치·키 미준비 시 no-loader 요청·DRM 차단.
+- HLS TS/fMP4/AES/구간 전환 ZIP과 MP4 패킷 복사, 크기·바이트 범위·취소·실패 시 부분 파일 확정 방지.
+- 진단 허용 목록, URL/토큰/제목/키/응답 정보 제외, ZIP 상대 경로·CRC·파일 메타데이터 검사.
+- 세션 규칙 정리와 파일 수신/쓰기 실패의 상태 처리. 일부 워커 재시작·규칙 삭제 API 실패 경쟁 조건은 코드 경로를 검토했으나 자동 장애 주입 시험은 하지 않음.
+
+재현 명령
+- 단위 및 로컬 통합: `node --test tests/*.test.mjs`
+- 브라우저 테스트는 환경변수 `PLAYWRIGHT_MODULE`, `BROWSER_EXECUTABLE`을 실행 환경에 맞게 지정한 뒤 `node tests/<script>.cjs`로 실행.
+- 주요 브라우저 스크립트: `network-security-browser-test.cjs`, `security-flow-browser-test.cjs`, `security-save-browser-test.cjs`, `player-key-browser-test.cjs`, `midstream-key-browser-test.cjs`, `mp4-browser-test.cjs`.
+- 키 토큰 회전 시나리오: PowerShell에서 `$env:ROTATING_KEY='1'; node tests/player-key-browser-test.cjs; Remove-Item Env:\ROTATING_KEY`.
+
+실행하지 않은 검사·한계
+- 실제 사이트/실제 공인 IP/계정/미디어 URL을 사용한 검사나 외부 패킷 캡처는 하지 않았습니다. 목적지 테스트는 특정 통제 서버 카운터를 확인한 것이며 모든 네트워크/브라우저 경로에 무전송을 증명하지 않습니다.
+- 일반 도메인의 DNS를 외부 서비스에 조회하지 않았습니다. Chrome/Edge 155 브라우저의 `targetAddressSpace: public` 동작을 테스트 전용 resolver mapping으로 검증했으며 다른 브라우저, 버전, 운영 DNS/프록시의 전체 범위는 확인하지 않았습니다.
+- HTTPS/DNS 이름 문자열만으로 모든 DNS 재결합을 막는다고 주장하지 않습니다. 브라우저가 공개 목적지 정책을 지원하지 않으면 저장 요청은 안전하게 중단됩니다.
+- 공인 IP 익명화/VPN/프록시, 브라우저 기록·OS 캐시의 전체 제거, 미디어 원본의 메타데이터·워터마크 제거는 구현하거나 검증하지 않았습니다.
+- 일반 사이트 권한은 HTTP/HTTPS 전체 및 모든 프레임으로 유지됐습니다. 사용자별 최소 권한 전환은 미구현입니다.
+- 정상 3xx/CDN 전환을 중단하므로 일부 서버에서 호환성이 낮아질 수 있습니다. 허용된 origin만 요청해도 그 호스트의 서비스 품질·콘텐츠 안전성·DNS 전체 상태를 보증하지 않습니다.
+- 원본 플레이어가 페이지 자체 재생으로 보내는 키 요청은 확장 다운로드 요청과 다릅니다. 확장은 그 정상 재생 트래픽의 쿠키/리다이렉트/서버 목적지를 통제하거나 관찰 사실을 보증하지 않습니다.
+
+설치 ZIP에는 이 보고서, 테스트 프로필, 로그, 합성 영상 샘플이 들어가지 않습니다. 소스·테스트 ZIP에는 재현 가능한 synthetic fixture와 위 문서만 포함하며 브라우저 프로필·로그는 제외합니다.

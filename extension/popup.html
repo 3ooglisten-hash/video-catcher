@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>영상 고르기 · 영상 담기</title><link rel="stylesheet" href="styles.css"></head>
+<body class="popup">
+<header class="app-header"><div class="brand"><img class="brand-mark" src="icons/48.png" alt="" width="36" height="36"><div><h1>영상 담기</h1><p class="brand-caption">Video Catcher</p></div></div><div class="header-tools"><span class="version">1.20</span><button id="help" class="text-button icon-button" aria-label="사용 안내"><svg class="icon" aria-hidden="true" focusable="false"><use href="icons/ui.svg#help"></use></svg></button></div></header>
+<main>
+ <section class="page-context" aria-label="현재 페이지"><span class="overline">현재 페이지</span><h2 id="page-title" tabindex="0">동영상 찾는 중…</h2><div class="detection-row"><p id="status" class="status" role="status" aria-live="polite">재생 중인 영상을 확인합니다.</p><button id="refresh" class="text-button" aria-label="현재 페이지의 영상 다시 찾기"><svg class="icon" aria-hidden="true" focusable="false"><use href="icons/ui.svg#refresh"></use></svg><span>다시 찾기</span></button></div></section>
+ <div id="notice" class="notice" hidden></div>
+ <div id="list" class="media-list" aria-label="감지한 영상"></div>
+ <div id="empty" class="empty" hidden><div class="empty-icon" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="icons/ui.svg#media"></use></svg></div><h3 id="empty-title">영상을 재생해 주세요</h3><p id="empty-description">재생한 뒤 ‘다시 찾기’를 누르세요.</p><p id="empty-note" class="small-note">설치 전에 연 페이지는 새로고침이 필요할 수 있습니다.</p></div>
+ <p id="copy-note" class="copy-note" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="icons/ui.svg#info"></use></svg><span>복사한 주소에 인증 토큰이 포함될 수 있습니다.<br>공유하기 전에 확인하세요.</span></p>
+ <details class="support-details"><summary>감지 도움말 및 진단</summary><div class="details-content"><p>광고 등 여러 영상이 감지될 수 있습니다. 제목·도메인·해상도를 함께 확인하세요. 주소 복사는 원본 URL 전체를 복사합니다. 로그인 정보가 담긴 주소는 공유하지 마세요.</p><button id="detection-diagnostic" class="text-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="icons/ui.svg#copy"></use></svg><span>감지 진단 복사</span></button><p id="diagnostic-status" class="small-note" role="status"></p><details id="diagnostic-detail" class="diagnostic-detail" hidden><summary>진단 내용 · 직접 선택해 복사</summary><p class="small-note">주소·토큰·페이지 제목은 포함하지 않습니다.</p><pre id="diagnostic-text" tabindex="0" aria-label="진단 정보"></pre></details></div></details>
+</main><footer>외부 수집 서버 없음 · 브라우저에서 처리</footer>
+<script type="module" src="popup.js"></script></body></html>
