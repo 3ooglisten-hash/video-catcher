@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Other download helper","version":"1.0","permissions":["downloads"],"background":{"service_worker":"bg.js"}}

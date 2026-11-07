@@ -8,6 +8,12 @@ function downloadFailure(code) {
 
 export async function startDownload(options) {
   let id;
+  // Tell the worker which name this download should get. Another extension
+  // listening to downloads.onDeterminingFilename makes Chrome ignore the
+  // `filename` below and fall back to the blob URL (a UUID).
+  if (typeof options?.filename === 'string' && typeof options?.url === 'string') {
+    try { await chrome.runtime.sendMessage({type: 'DOWNLOAD_NAME', url: options.url, filename: options.filename, conflictAction: options.conflictAction || 'uniquify'}); } catch {}
+  }
   try {
     id = await chrome.downloads.download(options);
   } catch (error) {
@@ -36,7 +42,7 @@ export function downloadBaseName(item) {
 export function waitForDownload(id, signal) {
   if (!Number.isSafeInteger(id) || id < 0) return Promise.reject(downloadFailure('DOWNLOAD_START_FAILED'));
   return new Promise((resolve,reject) => {
-    const cleanup = () => { chrome.downloads.onChanged.removeListener(changed); signal.removeEventListener('abort',abort); };
+    const cleanup = () => { chrome.downloads.onChanged.removeListener(changed); signal?.removeEventListener('abort',abort); };
     const finish = (state,code) => {
       if (state === 'complete') { cleanup(); resolve(); }
       if (state === 'interrupted') { cleanup(); reject(downloadFailure(code || 'DOWNLOAD_INTERRUPTED')); }
@@ -44,8 +50,8 @@ export function waitForDownload(id, signal) {
     const changed = delta => { if (delta.id === id) finish(delta.state?.current,delta.error?.current); };
     const abort = () => { chrome.downloads.cancel(id).catch(() => {}); cleanup(); reject(new DOMException('취소','AbortError')); };
     chrome.downloads.onChanged.addListener(changed);
-    signal.addEventListener('abort',abort,{once:true});
-    if (signal.aborted) { abort(); return; }
+    signal?.addEventListener('abort',abort,{once:true});
+    if (signal?.aborted) { abort(); return; }
     chrome.downloads.search({id}).then(items => {
       if (!items.length) { cleanup(); reject(new Error('브라우저 다운로드 상태를 확인할 수 없습니다.')); }
       else finish(items[0].state,items[0].error);

@@ -16,6 +16,37 @@ chrome.runtime.onInstalled.addListener(details=>{
 });
 
 const queues = new Map();
+
+// ---- Download names ------------------------------------------------------
+// When any other extension registers downloads.onDeterminingFilename, Chrome
+// drops the `filename` given to downloads.download() and names our blob
+// download after its UUID. Re-suggest the intended name for our own
+// downloads only; every other download is left untouched.
+const downloadNames = new Map();
+const DOWNLOAD_NAME_TTL = 10 * 60 * 1000;
+function rememberDownloadName(url, filename, conflictAction) {
+  const now = Date.now();
+  for (const [key, value] of downloadNames) if (now - value.created > DOWNLOAD_NAME_TTL) downloadNames.delete(key);
+  while (downloadNames.size > 50) downloadNames.delete(downloadNames.keys().next().value);
+  const entry = {filename, conflictAction: ['uniquify', 'overwrite', 'prompt'].includes(conflictAction) ? conflictAction : 'uniquify', created: now};
+  downloadNames.set(url, entry);
+  return chrome.storage.session.set({['download-name:' + url]: entry}).catch(() => {});
+}
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  if (item.byExtensionId !== chrome.runtime.id) { suggest(); return; }
+  const url = item.url || item.finalUrl || '';
+  const apply = entry => {
+    downloadNames.delete(url);
+    chrome.storage.session.remove('download-name:' + url).catch(() => {});
+    if (entry?.filename && Date.now() - entry.created <= DOWNLOAD_NAME_TTL) suggest({filename: entry.filename, conflictAction: entry.conflictAction});
+    else suggest();
+  };
+  const cached = downloadNames.get(url);
+  if (cached) { apply(cached); return; }
+  // The worker may have restarted since the name was registered.
+  chrome.storage.session.get('download-name:' + url).then(stored => apply(stored['download-name:' + url]), () => suggest());
+  return true;
+});
 const keyOperations = new Map();
 function cancelKeyOperations(tabId){for(const operation of keyOperations.values())if(operation.tabId===tabId || operation.sourceTabId===tabId)operation.controller.abort();}
 chrome.tabs.onRemoved.addListener(cancelKeyOperations);
@@ -329,6 +360,15 @@ async function handle(message, sender) {
   if(['QUEUE_LIST','QUEUE_RESULT','QUEUE_CLEAR','QUEUE_SKIP','QUEUE_CONSENT'].includes(message.type))return queueControl(message,sender);
   if(message.type==='QUEUE_RESUME'){
     return serial(-4,async()=>{const queue=await readQueue();queue.paused=false;await writeQueue(queue);await pumpQueue();return {ok:true};});
+  }
+  if(message.type==='DOWNLOAD_NAME'){
+    const url=typeof message.url==='string' ? message.url : '';
+    const filename=typeof message.filename==='string' ? message.filename : '';
+    // Only our own blob: URLs, relative names, no parent/absolute paths.
+    if(!url.startsWith('blob:'+chrome.runtime.getURL('').slice(0,-1)) || !filename || filename.length>400 ||
+       /(^|[\\/])\.\.([\\/]|$)/.test(filename) || /^[\\/]|^[A-Za-z]:/.test(filename))return {ok:false};
+    await rememberDownloadName(url,filename,message.conflictAction);
+    return {ok:true};
   }
   if(message.type==='DOCUMENT_READY'){
     if(!sender.tab)return {ok:true};
