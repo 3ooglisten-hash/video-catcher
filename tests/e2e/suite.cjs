@@ -53,6 +53,12 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     await page.waitForFunction(() => ['complete', 'warning', 'error', 'canceled', 'reconnect'].includes(document.querySelector('#task-state').dataset.state) && document.querySelector('#cancel').hidden, null, {timeout: 90000});
     return state(page);
   };
+  // 1.23: the setting lives inside the "저장 위치·저장 방식" details; subtitles
+  // follow the video by default, which the download assertions do not expect.
+  const setAsk = (page, ask) => page.evaluate(ask => {
+    const box = document.querySelector('#ask-location'); box.checked = ask; box.dispatchEvent(new Event('change'));
+    const subs = document.querySelector('#subtitle-with-video'); if (subs) subs.checked = false;
+  }, ask);
   const prepare = async (kind, url, {ask = false} = {}) => {
     const jobId = await seed(kind, url);
     const page = await open(`chrome-extension://${ID}/${kind}.html#${jobId}`);
@@ -60,7 +66,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     if (await page.isVisible('#allow-http')) await page.check('#allow-http');
     await page.click('#privacy-continue');
     await page.waitForFunction(() => !document.querySelector('#start').disabled, null, {timeout: 20000});
-    if (!ask) await page.uncheck('#ask-location');
+    await setAsk(page, ask);
     return page;
   };
 
@@ -90,6 +96,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     const d = await latestDownload();
     const info = probe(d.file);
     ok('sep-audio-merge', s.state === 'complete' && /video/.test(info) && /audio/.test(info), `${s.state} | ${info.replace(/\n/g, ' ')}`);
+    await page.click('#show-settings');
     await page.click('#subtitle-save');
     await page.waitForFunction(() => /저장했습니다|취소|\(/.test(document.querySelector('#subtitle-status').textContent), null, {timeout: 20000});
     const subStatus = await page.textContent('#subtitle-status');
@@ -111,6 +118,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     const d = await latestDownload();
     const info = probe(d.file);
     ok('range-save', s.state === 'complete' && /duration=12\.0/.test(info) && /0-04~0-16/.test(preview), `${note} | ${preview} | ${info.replace(/\n/g, ' ')}`);
+    await page.click('#show-settings');
     await page.fill('#range-start', '9:99x');
     ok('range-invalid', /분:초/.test(await page.textContent('#range-note')), await page.textContent('#range-note'));
     await page.close();
@@ -234,7 +242,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     save.on('pageerror', e => errors.push('orig: ' + e.message));
     await save.check('#privacy-ack'); await save.check('#allow-http'); await save.click('#privacy-continue');
     await save.waitForFunction(() => !document.querySelector('#start').disabled, null, {timeout: 20000});
-    await save.uncheck('#ask-location');
+    await setAsk(save, false);
     const jobId = save.url().split('#')[1];
     const job = () => control.evaluate(async id => { const j = (await chrome.storage.session.get('job:' + id))['job:' + id]; return {source: !!j?.sourceDocument, url: j?.sourcePageURL}; }, jobId);
     await video.evaluate(() => history.pushState({}, '', '?t=30'));
@@ -276,7 +284,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
       if (await save.isVisible('#allow-http')) await save.check('#allow-http');
       await save.click('#privacy-continue');
       await save.waitForFunction(() => !document.querySelector('#start').disabled, null, {timeout: 20000});
-      await save.uncheck('#ask-location');
+      await setAsk(save, false);
       await save.click('#start');
       const s = await settle(save);
       ok(name, s.state === 'complete', `${s.state} | ${s.status} | redirectTo=${item.redirectTo}`);
@@ -306,7 +314,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
       if (await save.isVisible('#allow-http')) await save.check('#allow-http');
       await save.click('#privacy-continue');
       await save.waitForFunction(() => !document.querySelector('#start').disabled, null, {timeout: 20000});
-      await save.uncheck('#ask-location');
+      await setAsk(save, false);
       await save.click('#start');
       let host = '';
       if (approve) {
@@ -319,6 +327,24 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
       await save.close();
     }
     await video.close();
+  }
+  // 17. 1.23 UX: one-time consent skips the notice for HTTPS jobs, completion
+  //     folds the settings, errors offer the source tab.
+  {
+    const jobId = await seed('hls', 'https://localhost:9/never/index.m3u8');
+    const page = await open(`chrome-extension://${ID}/hls.html#${jobId}`);
+    await sleep(1500);
+    const gateHidden = await page.evaluate(() => document.querySelector('#privacy-gate').hidden);
+    ok('consent-remembered', gateHidden, `privacy gate hidden=${gateHidden}`);
+    await page.close();
+    const done = await prepare('hls', BASE + 'ts/index.m3u8');
+    await done.click('#start');
+    await settle(done);
+    const folded = await done.evaluate(() => ({done: document.querySelector('main').hasAttribute('data-done'), settings: getComputedStyle(document.querySelector('.save-settings')).display, focus: document.activeElement?.id}));
+    await done.click('#show-settings');
+    const unfolded = await done.evaluate(() => getComputedStyle(document.querySelector('.save-settings')).display);
+    ok('completion-focus', folded.done && folded.settings === 'none' && folded.focus === 'completed-name' && unfolded !== 'none', JSON.stringify({folded, unfolded}));
+    await done.close();
   }
   // 12. Recent page lists saves and spool usage
   {

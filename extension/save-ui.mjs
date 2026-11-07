@@ -27,6 +27,14 @@ export function playerKeyRecoveryHint(failure, sourceDiagnostics = {}, keyDiagno
 export function createSaveUI() {
   let state = 'preparing';
   const title = tabTitle();
+  // The bottom bar repeats progress only while the status block is off screen.
+  let statusVisible = true, lastBody = '';
+  if (typeof IntersectionObserver === 'function' && $('task-state')) {
+    new IntersectionObserver(([entry]) => {
+      statusVisible = entry.isIntersecting;
+      setSticky(lastBody);
+    }, {threshold: 0.15}).observe($('state-title').closest('.state-heading') || $('task-state'));
+  }
 
   function setProgressVisibility(meta) {
     $('progress').hidden = !meta.progress;
@@ -36,18 +44,19 @@ export function createSaveUI() {
     if (state === 'warning') $('progress').setAttribute('aria-valuetext', '파일 저장됨 · 검사 확인 필요');
   }
 
-  function setSticky(body, meta) {
+  function setSticky(body) {
+    lastBody = body;
     const sticky = $('sticky-progress');
     const stickyLabel = $('sticky-label');
     if (!sticky || !stickyLabel) return;
     const working = ['receiving', 'retrying', 'verifying', 'committing'].includes(state);
-    sticky.hidden = !working;
+    sticky.hidden = !working || statusVisible;
     if (working) {
       sticky.max = $('progress').max;
       if ($('progress').hasAttribute('value')) sticky.value = $('progress').value;
       else sticky.removeAttribute('value');
     }
-    stickyLabel.textContent = working || ['preparing', 'complete', 'warning'].includes(state) ? body : '';
+    stickyLabel.textContent = working && !statusVisible ? body : '';
   }
 
   function show(message, error = false, next, recoveryOverride = '') {
@@ -72,7 +81,7 @@ export function createSaveUI() {
     }
     $('status').classList.toggle('error', error);
     setProgressVisibility(meta);
-    setSticky(body, meta);
+    setSticky(body);
 
     $('recovery-hint').textContent = recoveryOverride || cause?.[2] || recoveryView(state);
     $('recovery-hint').hidden = !$('recovery-hint').textContent;
@@ -80,12 +89,26 @@ export function createSaveUI() {
     document.querySelector('.tab-reminder').hidden = completedStates.includes(state);
     $('completed-file').hidden = !completedStates.includes(state);
     if (!completedStates.includes(state)) $('saved-folder')?.hide?.();
+    // Finished: fold the settings away and bring the result into view.
+    const main = document.querySelector('main.workspace');
+    if (changed && main) {
+      main.toggleAttribute('data-done', completedStates.includes(state));
+      if (completedStates.includes(state)) {
+        $('completed-file').scrollIntoView({block: 'center', behavior: 'smooth'});
+        $('completed-name').tabIndex = -1;
+        $('completed-name').focus({preventScroll: true});
+      }
+    }
+    if ($('go-source')) $('go-source').hidden = !(['error', 'reconnect'].includes(state) && hasSourceTab);
 
     if (changed) $('announcement').textContent = `${meta.title}. ${state === 'receiving' ? '영상 데이터를 받고 있습니다.' : message}`;
     if (changed && !['receiving', 'retrying', 'verifying'].includes(state)) title.state(state);
   }
 
   function result(extension, {archive = false, remux = false} = {}) {
+    // Unknown format: hide the card instead of showing a placeholder.
+    const card = document.querySelector('.result-summary');
+    if (card) card.hidden = !extension;
     const view = resultView(extension, {archive, remux});
     $('result-kind').textContent = view.kind;
     $('result-title').textContent = view.title;
@@ -115,5 +138,7 @@ export function createSaveUI() {
     buttonLabel($('start'), text, 'download');
   }
 
-  return {show, result, mode, complete, startLabel, title, setTitle: value => title.setBase(value)};
+  let hasSourceTab = false;
+  return {show, result, mode, complete, startLabel, title, setTitle: value => title.setBase(value),
+    setSourceTab: value => { hasSourceTab = !!value; }};
 }

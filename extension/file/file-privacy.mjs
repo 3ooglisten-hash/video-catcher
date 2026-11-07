@@ -1,5 +1,6 @@
 import {pageError} from '../hls-page-fetch.mjs';
 import {$} from '../ui/dom.mjs';
+import {setNetworkConsent} from '../settings.mjs';
 
 export function updatePrivacyButton(page) {
   const http = !$('http-option').hidden;
@@ -31,6 +32,7 @@ export async function acknowledgePrivacy(page) {
 
     page.job = setup.job || page.job;
     page.privacyAccepted = true;
+    void setNetworkConsent(true);
     page.ready = true;
     $('privacy-gate').hidden = true;
     page.status(

@@ -1,5 +1,6 @@
 import {hlsError} from '../hls-errors.mjs';
 import {$} from '../ui/dom.mjs';
+import {setNetworkConsent} from '../settings.mjs';
 
 export function updatePrivacyButton(page) {
   const http = !$('http-option').hidden;
@@ -25,6 +26,7 @@ export async function acknowledgePrivacy(page) {
     const result = await chrome.runtime.sendMessage({type: 'ACKNOWLEDGE_NETWORK', jobId: page.jobId, allowHttp});
     if (!result?.ok) throw hlsError(result?.code || 'SOURCE_JOB_EXPIRED', '네트워크 안내를 확인하지 못했습니다.');
     page.privacyAccepted = true;
+    void setNetworkConsent(true);
     page.job.networkAcknowledged = true;
     page.job.httpAllowed = allowHttp;
     $('privacy-gate').hidden = true;

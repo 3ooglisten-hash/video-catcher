@@ -2,6 +2,20 @@ import './ui/page-chrome.mjs';
 import {setupRecentSaves} from './popup/recent-saves.mjs';
 import {spoolUsage, cleanSpools} from './spool.mjs';
 import {formatBytes} from './media.mjs';
+import {hasNetworkConsent, setNetworkConsent} from './settings.mjs';
+
+const consent = document.getElementById('consent-summary');
+async function renderConsent() {
+  const given = await hasNetworkConsent();
+  consent.textContent = given ? '확인함 · 저장할 때 안내를 생략합니다.' : '아직 확인하지 않음 · 다음 저장 때 안내를 보여 줍니다.';
+  document.getElementById('consent-reset').disabled = !given;
+}
+document.getElementById('consent-reset').addEventListener('click', async () => {
+  await setNetworkConsent(false);
+  await chrome.storage.local.remove('queue-consent').catch(() => {});
+  await renderConsent();
+});
+await renderConsent();
 
 const summary = document.getElementById('spool-summary');
 async function renderSpool() {

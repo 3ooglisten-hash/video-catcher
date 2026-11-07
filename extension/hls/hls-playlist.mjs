@@ -151,6 +151,10 @@ export async function choose(page) {
     page.showFailure(error);
     $('retry').hidden = false;
     page.offerPageRetry(error);
+    if (!page.selected) {
+      $('quality').replaceChildren(Object.assign(document.createElement('option'), {textContent: '화질 확인 실패 · 아래 [다시 확인]'}));
+      $('quality').disabled = true;
+    }
     void reportQueue(page, 'failed', {code: error?.code || 'UNKNOWN'});
   }
 }
@@ -212,6 +216,10 @@ export async function inspect(page, usePage = false) {
     page.showFailure(error);
     $('retry').hidden = false;
     page.offerPageRetry(error);
+    if (!page.selected) {
+      $('quality').replaceChildren(Object.assign(document.createElement('option'), {textContent: '화질 확인 실패 · 아래 [다시 확인]'}));
+      $('quality').disabled = true;
+    }
     void reportQueue(page, 'failed', {code: error?.code || 'UNKNOWN'});
   }
 }
