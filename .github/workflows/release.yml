@@ -1,0 +1,65 @@
+# .github/workflows/release.yml
+# main에 extension/manifest.json(또는 이 파일)이 바뀐 커밋이 병합되면, 그 버전의
+# 태그(v1.2.3)·GitHub 릴리스·설치 ZIP을 자동으로 만듭니다. 이미 같은 버전의
+# 릴리스가 있으면 아무것도 하지 않습니다. Actions 탭의 "Run workflow"로
+# 지금 main의 버전을 수동으로 릴리스할 수도 있습니다.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ['extension/manifest.json', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 태그·릴리스 생성에만 필요
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        run: echo "version=$(jq -r .version extension/manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if this version is already released
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.v.outputs.version }}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "v${{ steps.v.outputs.version }} already exists; nothing to do."
+          fi
+
+      - name: Build install ZIP
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          cd extension
+          zip -qr -X "../Video-Catcher-v${{ steps.v.outputs.version }}.zip" . -x '.*'
+
+      - name: Release notes (top section of RELEASE_NOTES.md)
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          # 첫 "---" 구분선 전까지가 최신 버전의 본문입니다. 첫 줄(# 제목)은 제외합니다.
+          awk 'NR==1{next} /^---$/{exit} {print}' RELEASE_NOTES.md > notes.md
+          title=$(grep -m1 '^## ' notes.md | sed -E 's/^## [0-9.]+ · //; s/^## //')
+          echo "title=${title}" >> "$GITHUB_ENV"
+
+      - name: Create tag and release
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" "Video-Catcher-v${VERSION}.zip" \
+            --target "${GITHUB_SHA}" \
+            --title "v${VERSION}${title:+ — ${title}}" \
+            --notes-file notes.md \
+            --latest
