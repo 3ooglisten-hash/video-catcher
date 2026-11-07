@@ -7,7 +7,7 @@ test('missing cached AES key gives the exact playback and restart steps without 
  assert.match(hint,/현재 재생 중이 아닙니다/);
  assert.match(hint,/54\/158번째 구간/);
  assert.match(hint,/다시 확인.*저장 시작/);
- assert.match(hint,/처음부터 다시 받습니다/);
+ assert.match(hint,/이어서 받습니다/);
  assert.match(hint,/별도 요청을 보내지 않습니다/);
  assert.doesNotMatch(hint,/https?:\/\/|token|cookie|secret/i);
 });
@@ -22,7 +22,7 @@ test('a timed-out cache check is explained without exposing cache contents',()=>
  const hint=playerKeyRecoveryHint({errorCode:'HLS_PLAYER_KEY_NOT_READY',stage:'key-fetch',keyResponseFormat:'encrypted-envelope',segmentIndex:54,segmentCount:158},{playerKeyCheck:'key-not-cached',sourcePlayingCount:1},{playerKeyWait:'timed-out'});
  assert.match(hint,/메모리 캐시를 최대 30초 확인했지만/);
  assert.match(hint,/‘키 캐시 다시 확인’/);
- assert.match(hint,/처음부터 다시 받습니다/);
+ assert.match(hint,/이어서 받습니다/);
  assert.doesNotMatch(hint,/https?:\/\/|token|cookie|secret/i);
 });
 

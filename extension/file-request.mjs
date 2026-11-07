@@ -18,7 +18,8 @@ export function createFileFetch({directFetch=fetch,pageFetch,getMode=()=> 'exten
           : {...options,credentials:'omit',redirect:'manual'};
       const response=await network.wait(()=>fetchImpl(url,{...outgoing,signal:network.signal}));
       assertNoRedirectResponse(response);
-      return await checkedResponse(response,{signal:options.signal});
+      // A resumed range starts mid-file: its first bytes are not a file header.
+      return await checkedResponse(response,{signal:options.signal,mode:options.mediaPartial?'none':'file'});
     }finally{network.dispose();}
   };
   run.managesTimeout=true;

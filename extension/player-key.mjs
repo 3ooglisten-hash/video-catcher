@@ -111,103 +111,6 @@ export function checkedKeyContext(value){
   return {url:value.url,sequence:value.sequence,iv:value.iv,range:range?{start:range.start,end:range.end}:null};
 }
 
-// MAIN-world snapshot for the explicit pre-save check. It reports only
-// declaration ids and cache states; raw key bytes never leave this function.
-export function inspectPlayerKeyCache(rootURL,groups){
-  const states=(Array.isArray(groups)?groups:[]).map(group=>({id:group.id,state:'unavailable'}));
-  const byId=new Map(states.map(item=>[item.id,item]));
-  const own=(object,name)=>{try{return object&&Object.getOwnPropertyDescriptor(object,name)?.value;}catch{return undefined;}};
-  const normalize=value=>typeof value==='string'?value.split('#')[0]:'';
-  const same=value=>normalize(value)===normalize(rootURL);
-  const groupsByContext=new Map();
-  for(const group of Array.isArray(groups)?groups:[]){
-    const state=byId.get(group.id);
-    if(!state||group.supported!==true||!Array.isArray(group.contexts)||!group.contexts.length)continue;
-    for(const value of group.contexts){
-      if(!value||typeof value.url!=='string'||value.url.length>8192||!/^https?:\/\//.test(value.url)||!/^[0-9a-f]{32}$/.test(value.iv)||typeof value.sequence!=='string'||!/^(?:initSegment|\d{1,20})$/.test(value.sequence))continue;
-      let parsed;try{parsed=new URL(value.url);}catch{continue;}if(parsed.href!==value.url||parsed.username||parsed.password)continue;
-      const range=value.range;if(range!=null&&(!Number.isSafeInteger(range.start)||!Number.isSafeInteger(range.end)||range.start<0||range.end<range.start||!Number.isSafeInteger(range.end+1)))continue;
-      const context={url:value.url,sequence:value.sequence,range:range?{start:range.start,end:range.end}:null,iv:value.iv};
-      const key=JSON.stringify([context.url,context.sequence,context.range?.start??null,context.range?.end??null,context.iv]);
-      let list=groupsByContext.get(key);if(!list){list=[];groupsByContext.set(key,list);}list.push(group);
-    }
-  }
-  const roots=[document],videos=[];
-  for(let r=0;r<roots.length&&r<30;r++){
-    for(const video of roots[r].querySelectorAll('video')){if(videos.length>=50)break;videos.push(video);}
-    let count=0;for(const element of roots[r].querySelectorAll('*')){if(++count>5000)break;if(element.shadowRoot&&roots.length<30)roots.push(element.shadowRoot);}
-  }
-  const keyAvailable=data=>{
-    if(!data||own(data,'mediaKeySessionContext')||own(data,'method')!=='AES-128'||![undefined,'identity'].includes(own(data,'keyFormat')))return false;
-    const key=own(data,'key');return key instanceof Uint8Array&&key.length===16;
-  };
-  const renewedSession=(uri,keyURL)=>{
-    try{
-      const a=new URL(uri),b=new URL(keyURL);
-      if(a.href===b.href||a.origin!==b.origin||a.pathname!==b.pathname||!/\/v\/session$/.test(a.pathname)||a.hash!==b.hash)return false;
-      if(['v','p','t','e'].some(k=>!a.searchParams.get(k)||!b.searchParams.get(k)))return false;
-      const stable=u=>Array.from(u.searchParams).filter(([k])=>k!=='t'&&k!=='e').sort((x,y)=>x[0].localeCompare(y[0])||x[1].localeCompare(y[1]));
-      return JSON.stringify(stable(a))===JSON.stringify(stable(b));
-    }catch{return false;}
-  };
-  let matched=false,scannable=false,drm=false,scanLimited=false;
-  for(const video of videos){
-    const candidates=[own(own(video,'_l5'),'hls'),own(video,'hls'),own(video,'_hls'),own(video,'hlsInstance'),own(globalThis,'hls'),own(globalThis,'hlsPlayer')];
-    for(const hls of new Set(candidates)){
-      if(!hls||own(hls,'_media')!==video)continue;
-      const levelController=own(hls,'levelController'),levels=own(levelController,'_levels')||own(levelController,'levels');
-      const matches=same(own(hls,'url'))||(Array.isArray(levels)&&levels.slice(0,100).some(level=>{
-        const urls=own(level,'url'),details=own(level,'details');
-        return (Array.isArray(urls)?urls.some(same):same(urls))||same(own(details,'url'));
-      }));
-      if(!matches)continue;
-      matched=true;
-      if(own(video,'mediaKeys')||own(own(hls,'config'),'emeEnabled')===true){drm=true;continue;}
-      const loader=own(own(hls,'streamController'),'keyLoader'),cache=own(loader,'keyUriToKeyInfo');
-      if(!Array.isArray(levels)||!levels.some(level=>Array.isArray(own(own(level,'details'),'fragments'))))continue;
-      scannable=true;
-      let scanned=0;
-      const scanLevels=levels.slice(0,100);
-      for(let levelIndex=0;levelIndex<scanLevels.length;levelIndex++){
-        if(scanned>=10000){scanLimited=true;break;}
-        const level=scanLevels[levelIndex];
-        const fragments=own(own(level,'details'),'fragments');if(!Array.isArray(fragments))continue;
-        for(let i=0;i<fragments.length&&scanned<10000;i++,scanned++){
-          const fragment=own(fragments,String(i));if(!fragment)continue;
-          const sn=own(fragment,'sn');if(sn!=='initSegment'&&!Number.isSafeInteger(sn))continue;
-          const sequence=String(sn);let url=own(fragment,'_url');
-          try{if(!url)url=new URL(own(fragment,'relurl'),own(fragment,'baseurl')).href;}catch{continue;}
-          const range=own(fragment,'_byteRange');
-          if(range&&(!Array.isArray(range)||(range.length!==0&&(range.length!==2||!Number.isSafeInteger(range[0])||!Number.isSafeInteger(range[1])))))continue;
-          const data=own(fragment,'_decryptdata')||own(own(fragment,'levelkeys'),'identity');
-          if(!data||own(data,'mediaKeySessionContext')||own(data,'method')!=='AES-128'||![undefined,'identity'].includes(own(data,'keyFormat')))continue;
-          const iv=own(data,'iv');let ivHex;
-          if(iv instanceof Uint8Array&&iv.length===16){ivHex='';for(let j=0;j<16;j++)ivHex+=iv[j].toString(16).padStart(2,'0');}
-          else if(iv==null&&sn!=='initSegment'&&sn>=0)ivHex=BigInt(sn).toString(16).padStart(32,'0');
-          if(!ivHex)continue;
-          const exactRange=range?.length===2?{start:range[0],end:range[1]-1}:null;
-          const contextKey=JSON.stringify([url,sequence,exactRange?.start??null,exactRange?.end??null,ivHex]);
-          const matchingGroups=groupsByContext.get(contextKey);if(!matchingGroups)continue;
-          const uri=own(data,'uri');if(typeof uri!=='string')continue;
-          const cacheInfo=own(cache,uri),cachedData=own(cacheInfo,'decryptdata')||cacheInfo;
-          const hasCachedKey=keyAvailable(data)||keyAvailable(cachedData);
-          if(!hasCachedKey)continue;
-          for(const group of matchingGroups){
-            if(uri===group.keyURL||renewedSession(uri,group.keyURL))byId.get(group.id).state='confirmed';
-          }
-        }
-        if(scanned>=10000&&(fragments.length>10000||levelIndex<scanLevels.length-1))scanLimited=true;
-      }
-    }
-  }
-  if(!matched||!scannable||drm){for(const state of states)if(state.state!=='confirmed')state.state='unavailable';}
-  else for(const group of Array.isArray(groups)?groups:[]){
-    const state=byId.get(group.id);if(state.state==='confirmed')continue;
-    state.state=group.supported===true&&!group.truncated&&!scanLimited&&Array.isArray(group.contexts)&&group.contexts.length?'unconfirmed':'unavailable';
-  }
-  return {states};
-}
-
 export async function readPlayerKeyForJob(job,keyURL,api=chrome,keyContext=null,{signal,requestId}={}) {
   const resolved=await resolveSource(job,api);
   if(!resolved.ok)return {ok:false,code:resolved.code,sourceDiagnostics:resolved.diagnostics};
@@ -218,12 +121,12 @@ export async function readPlayerKeyForJob(job,keyURL,api=chrome,keyContext=null,
     const results=await api.scripting.executeScript({target:sourceTarget(source),world:'MAIN',func:inspectPlayerKey,args:[job.url,keyURL,checkedKeyContext(keyContext)]});
     const result=results.find(r=>r.documentId===source.documentId && r.frameId===source.frameId)?.result;
     if(signal?.aborted){result?.bytes?.fill(0);return {ok:false,code:'PAGE_CANCELED'};}
-    const [still]=await api.scripting.executeScript({target:sourceTarget(source),func:()=>null});
+    const [still]=await api.scripting.executeScript({target:sourceTarget(source),func:()=>location.href});
     if(still?.documentId!==source.documentId){result?.bytes?.fill(0);return {ok:false,code:'SOURCE_CHANGED'};}
     const tab=await api.tabs.get(source.tabId);
     if(tab.discarded || tab.pendingUrl){result?.bytes?.fill(0);return {ok:false,code:'SOURCE_CHANGED'};}
     if(job.sourcePageDocumentId){
-      const [top]=await api.scripting.executeScript({target:{tabId:source.tabId,frameIds:[0]},func:()=>null});
+      const [top]=await api.scripting.executeScript({target:{tabId:source.tabId,frameIds:[0]},func:()=>location.href});
       if(top?.documentId!==job.sourcePageDocumentId){result?.bytes?.fill(0);return {ok:false,code:'SOURCE_CHANGED'};}
     }
     const allowed=['HLS_PLAYER_KEY_NOT_READY','HLS_PLAYER_NOT_MATCHED','HLS_PLAYER_KEY_AMBIGUOUS','HLS_PLAYER_KEY_LOAD_FAILED','HLS_DRM_UNSUPPORTED','SOURCE_CHANGED','HTTP_401','HTTP_403','NETWORK_TIMEOUT','PAGE_CANCELED','HLS_KEY_SIZE','HLS_KEY_RESPONSE_SIZE_LIMIT'];
@@ -234,5 +137,179 @@ export async function readPlayerKeyForJob(job,keyURL,api=chrome,keyContext=null,
     if(!result?.ok)return {ok:false,code:allowed.includes(result?.code)?result.code:'HLS_PLAYER_KEY_NOT_READY',sourceDiagnostics};
     if(!Array.isArray(result.bytes)||result.bytes.length!==16||result.bytes.some(n=>!Number.isInteger(n)||n<0||n>255))return {ok:false,code:'HLS_PLAYER_KEY_NOT_READY'};
     return {ok:true,bytes:result.bytes,sourceDiagnostics};
+  }catch(error){return {ok:false,code:signal?.aborted?'PAGE_CANCELED':sourceErrorCode(error)};}
+}
+
+// Serialized into MAIN only on a request from the bound HLS save document.
+// Status-only companion of inspectPlayerKey: it reports whether a usable key
+// for each KEY declaration is visible in the selected player's cache. It never
+// reads, copies, or returns key bytes and never starts a loader request. One
+// declaration is checked against every segment context the save may ask for:
+// the player can retain the exact URL·sequence·range·IV of a later segment of
+// the same declaration even when earlier contexts are already gone.
+export function inspectPlayerKeyPresence(rootURL, expectedDocumentURL, targets){
+  const fail=code=>({ok:false,code});
+  const own=(object,name)=>{try{return object && Object.getOwnPropertyDescriptor(object,name)?.value;}catch{return undefined;}};
+  const normalize=value=>typeof value==='string'?value.split('#')[0]:'';
+  const same=value=>normalize(value)===normalize(rootURL);
+  if(!/^https?:/i.test(rootURL))return fail('HLS_PLAYER_KEY_NOT_READY');
+  const list=[];
+  for(const target of Array.isArray(targets)?targets:[]){
+    if(!target || !Number.isSafeInteger(target.keyId) || target.keyId<1)continue;
+    const contexts=Array.isArray(target.contexts)?target.contexts:[];
+    list.push({keyId:target.keyId,keyURL:typeof target.keyURL==='string'?target.keyURL:'',contexts});
+  }
+  const states=list.map(target=>({keyId:target.keyId,status:target.contexts.length?'missing':'unverifiable'}));
+  if(!list.length)return {ok:true,support:'ok',states};
+  // Exact declaration context -> target indexes. The comparison mirrors the
+  // interactive key read (URL·sequence·range·IV), so a confirmed declaration
+  // means the save-time cache read can find a key for at least one of its
+  // segments. URL alone never merges different declarations.
+  const entries=new Map();
+  for(let index=0;index<list.length;index++){
+    for(const context of list[index].contexts){
+      if(!context || typeof context.url!=='string' || typeof context.sequence!=='string' || !/^[0-9a-f]{32}$/.test(context.iv || ''))continue;
+      const range=context.range;
+      if(range!=null && (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end)))continue;
+      const key=context.url+'\u0000'+context.sequence+'\u0000'+context.iv+'\u0000'+(range?range.start+':'+range.end:'');
+      const bucket=entries.get(key);
+      if(bucket)bucket.push(index);else entries.set(key,[index]);
+    }
+  }
+  const renewedSession=(uri,keyURL)=>{
+    try{
+      const a=new URL(uri),b=new URL(keyURL);
+      if(a.href===b.href || a.origin!==b.origin || a.pathname!==b.pathname || !/\/v\/session$/.test(a.pathname) || a.hash!==b.hash)return false;
+      if(['v','p','t','e'].some(k=>!a.searchParams.get(k)||!b.searchParams.get(k)))return false;
+      const stable=u=>Array.from(u.searchParams).filter(([k])=>k!=='t'&&k!=='e').sort((a,b)=>a[0].localeCompare(b[0])||a[1].localeCompare(b[1]));
+      return JSON.stringify(stable(a))===JSON.stringify(stable(b));
+    }catch{return false;}
+  };
+  const confirm=(data,index)=>{const key=own(data,'key');if(key instanceof Uint8Array && key.length===16){states[index].status='confirmed';return true;}return false;};
+  const usable=(data,uri)=>{
+    if(own(data,'mediaKeySessionContext')){drm=true;return false;}
+    if(own(data,'method')!=='AES-128' || ![undefined,'identity'].includes(own(data,'keyFormat'))){drm=true;return false;}
+    return own(data,'uri')===uri;
+  };
+  let matched=false,drm=false,nonDrm=false,inspected=false,structure=false;
+  const roots=[document],videos=[];
+  for(let r=0;r<roots.length && r<30;r++){
+    for(const video of roots[r].querySelectorAll('video')){if(videos.length>=50)break;videos.push(video);}
+    let count=0;for(const element of roots[r].querySelectorAll('*')){if(++count>5000)break;if(element.shadowRoot && roots.length<30)roots.push(element.shadowRoot);}
+  }
+  for(const video of videos){
+    const candidates=[own(own(video,'_l5'),'hls'),own(video,'hls'),own(video,'_hls'),own(video,'hlsInstance'),own(globalThis,'hls'),own(globalThis,'hlsPlayer')];
+    for(const hls of new Set(candidates)){
+      if(!hls || own(hls,'_media')!==video)continue;
+      const levelController=own(hls,'levelController'),levels=own(levelController,'_levels') || own(levelController,'levels');
+      const matches=same(own(hls,'url')) || (Array.isArray(levels) && levels.slice(0,100).some(level=>{
+        const urls=own(level,'url'),details=own(level,'details');
+        return (Array.isArray(urls)?urls.some(same):same(urls)) || same(own(details,'url'));
+      }));
+      if(!matches)continue;matched=true;
+      if(video.mediaKeys || own(own(hls,'config'),'emeEnabled')===true){drm=true;continue;}
+      nonDrm=true;
+      if(video.readyState<2)continue;
+      inspected=true;
+      const loader=own(own(hls,'streamController'),'keyLoader');
+      const cache=own(loader,'keyUriToKeyInfo');
+      if(cache && typeof cache==='object')structure=true;
+      if(!Array.isArray(levels))continue;
+      if(levels.length)structure=true;
+      let scanned=0;
+      for(const level of levels.slice(0,100)){
+        const details=own(level,'details'),fragments=own(details,'fragments');if(!Array.isArray(fragments))continue;
+        for(let i=0;i<fragments.length && scanned<10000;i++,scanned++){
+          const fragment=own(fragments,String(i));
+          if(!fragment)continue;
+          for(const piece of [fragment,own(fragment,'initSegment')]){
+            if(!piece)continue;
+            const sn=own(piece,'sn');
+            if(sn!=='initSegment' && !Number.isSafeInteger(sn))continue;
+            let url=own(piece,'_url');
+            try{if(!url)url=new URL(own(piece,'relurl'),own(piece,'baseurl')).href;}catch{continue;}
+            if(!url)continue;
+            const range=own(piece,'_byteRange');let rangeKey;
+            if(Array.isArray(range)&&range.length===2&&Number.isSafeInteger(range[0])&&Number.isSafeInteger(range[1]))rangeKey=range[0]+':'+(range[1]-1);
+            else if(!range||(Array.isArray(range)&&range.length===0))rangeKey='';
+            else continue;
+            const data=own(piece,'_decryptdata') || own(own(piece,'levelkeys'),'identity');
+            if(!data)continue;
+            if(own(data,'method')!=='AES-128' || ![undefined,'identity'].includes(own(data,'keyFormat')))continue;
+            const iv=own(data,'iv');let hex=null;
+            if(iv instanceof Uint8Array && iv.length===16){hex='';for(let n=0;n<16;n++)hex+=iv[n].toString(16).padStart(2,'0');}
+            else if(iv==null && sn!=='initSegment' && sn>=0)hex=BigInt(sn).toString(16).padStart(32,'0');
+            if(hex===null)continue;
+            const bucket=entries.get(url+'\u0000'+String(sn)+'\u0000'+hex+'\u0000'+rangeKey);
+            if(!bucket)continue;
+            const uri=own(data,'uri');
+            if(typeof uri!=='string')continue;
+            for(const index of bucket){
+              if(states[index].status==='confirmed')continue;
+              const target=list[index];
+              if(uri!==target.keyURL && !renewedSession(uri,target.keyURL))continue;
+              const info=own(cache,uri);
+              if(info && own(info,'mediaKeySessionContext')){drm=true;continue;}
+              if(usable(data,uri) && confirm(data,index))continue;
+              const cached=info?own(info,'decryptdata'):undefined;
+              if(cached && usable(cached,uri) && confirm(cached,index))continue;
+            }
+          }
+        }
+      }
+    }
+  }
+  if(!matched)return {ok:true,support:'unsupported',reason:'player-not-matched',states};
+  if(!inspected)return {ok:true,support:'unsupported',reason:nonDrm?'player-not-ready':'drm',states};
+  if(!structure)return {ok:true,support:'unsupported',reason:'cache-structure-unavailable',states};
+  return {ok:true,support:'ok',states};
+}
+
+// Status-only driver for CHECK_PLAYER_KEYS. Mirrors readPlayerKeyForJob's
+// source resolution and post-checks, but the targets carry every segment
+// context of each KEY declaration and the result contains only per-declaration
+// statuses. No key bytes exist anywhere in this path.
+export async function checkPlayerKeysForJob(job,targets,api=chrome,{signal,requestId}={}) {
+  const resolved=await resolveSource(job,api);
+  if(!resolved.ok)return {ok:false,code:resolved.code,sourceDiagnostics:resolved.diagnostics};
+  const source=resolved.source;
+  if(!source.documentId)return {ok:false,code:'SOURCE_FRAME_GONE'};
+  const list=[];
+  for(const target of Array.isArray(targets)?targets:[]){
+    if(list.length>=12000)break;
+    if(!target || !Number.isSafeInteger(target.keyId) || target.keyId<1)continue;
+    let keyURL='';
+    if(typeof target.keyURL==='string' && target.keyURL.length<=8192){
+      try{if(/^https?:\/\//i.test(target.keyURL) && new URL(target.keyURL).href===target.keyURL)keyURL=target.keyURL;}catch{}
+    }
+    const contexts=[];
+    if(keyURL)for(const value of Array.isArray(target.contexts)?target.contexts:[]){
+      if(contexts.length>=12000)break;
+      const context=checkedKeyContext(value);
+      if(context)contexts.push(context);
+    }
+    list.push({keyId:target.keyId,keyURL,contexts});
+  }
+  if(!list.length)return {ok:false,code:'HLS_PLAYER_KEY_NOT_READY'};
+  try {
+    if(signal?.aborted)return {ok:false,code:'PAGE_CANCELED'};
+    const results=await api.scripting.executeScript({target:sourceTarget(source),world:'MAIN',func:inspectPlayerKeyPresence,args:[job.url,source.documentURL,list]});
+    const result=results.find(r=>r.documentId===source.documentId && r.frameId===source.frameId)?.result;
+    if(signal?.aborted)return {ok:false,code:'PAGE_CANCELED'};
+    const [still]=await api.scripting.executeScript({target:sourceTarget(source),func:()=>location.href});
+    if(still?.documentId!==source.documentId)return {ok:false,code:'SOURCE_CHANGED'};
+    const tab=await api.tabs.get(source.tabId);
+    if(tab.discarded || tab.pendingUrl)return {ok:false,code:'SOURCE_CHANGED'};
+    if(job.sourcePageDocumentId){
+      const [top]=await api.scripting.executeScript({target:{tabId:source.tabId,frameIds:[0]},func:()=>location.href});
+      if(top?.documentId!==job.sourcePageDocumentId)return {ok:false,code:'SOURCE_CHANGED'};
+    }
+    const sourceDiagnostics={...resolved.diagnostics};
+    if(!result?.ok)return {ok:false,code:result?.code==='SOURCE_CHANGED'?'SOURCE_CHANGED':'SOURCE_SCRIPT_FAILED',sourceDiagnostics};
+    const byId=new Map((Array.isArray(result.states)?result.states:[]).map(state=>[state?.keyId,state?.status]));
+    const states=list.map(target=>{const status=byId.get(target.keyId);return {keyId:target.keyId,status:status==='confirmed'?'confirmed':status==='unverifiable'?'unverifiable':'missing'};});
+    const unsupported=result.support==='unsupported';
+    const reason=['player-not-matched','player-not-ready','cache-structure-unavailable','drm'].includes(result.reason)?result.reason:'cache-structure-unavailable';
+    return {ok:true,support:unsupported?'unsupported':'ok',reason:unsupported?reason:'',states,sourceDiagnostics};
   }catch(error){return {ok:false,code:signal?.aborted?'PAGE_CANCELED':sourceErrorCode(error)};}
 }
