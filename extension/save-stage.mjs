@@ -74,14 +74,99 @@ export async function openSavePicker({suggestedName, startIn, ...rest} = {}) {
   }
 }
 
+// ---- Download naming --------------------------------------------------
+// Another extension that listens to downloads.onDeterminingFilename (download
+// managers, some security tools) makes Chrome ignore the name we pass, so a
+// blob download is saved under its UUID. Our worker re-suggests the name,
+// but Chrome lets the most recently installed extension win. When the name
+// still comes back as the UUID, the same file is saved again through an
+// <a download> link (its name is not overridden) and later saves use that
+// route directly for a while.
+const CONFLICT_KEY = 'download-name-conflict';
+const CONFLICT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+async function namingConflict() {
+  try {
+    const at = (await chrome.storage.local.get(CONFLICT_KEY))[CONFLICT_KEY];
+    return Number.isFinite(at) && Date.now() - at < CONFLICT_TTL_MS;
+  } catch { return false; }
+}
+function rememberNamingConflict() {
+  return chrome.storage.local.set({[CONFLICT_KEY]: Date.now()}).catch(() => {});
+}
+
+const baseOf = value => String(value || '').split(/[\\/]/).pop();
+
+// Resolve with the final file name once Chrome has decided it (after the
+// location dialog when one is shown), or '' when the download ends first.
+function determinedName(id, signal) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const finish = value => { if (done) return; done = true; chrome.downloads.onChanged.removeListener(changed); signal?.removeEventListener('abort', abort); resolve(value); };
+    const abort = () => { if (done) return; done = true; chrome.downloads.onChanged.removeListener(changed); reject(new DOMException('취소', 'AbortError')); };
+    const changed = delta => {
+      if (delta.id !== id) return;
+      if (delta.filename?.current) finish(delta.filename.current);
+      else if (delta.state?.current === 'interrupted') finish('');
+    };
+    chrome.downloads.onChanged.addListener(changed);
+    signal?.addEventListener('abort', abort, {once: true});
+    chrome.downloads.search({id}).then(([item]) => {
+      if (!item) finish('');
+      else if (item.filename) finish(item.filename);
+      else if (item.state === 'interrupted') finish('');
+    }, () => finish(''));
+  });
+}
+
+// Page-initiated download: Chrome keeps the `download` attribute as the name.
+// The browser's own "ask where to save" setting decides about a dialog.
+async function anchorDownload(url, filename) {
+  const created = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { chrome.downloads.onCreated.removeListener(listener); reject(Object.assign(new Error('브라우저 다운로드를 시작하지 못했습니다.'), {code: 'DOWNLOAD_START_FAILED'})); }, 15000);
+    const listener = item => {
+      if (item.url !== url) return;
+      clearTimeout(timer);
+      chrome.downloads.onCreated.removeListener(listener);
+      resolve(item.id);
+    };
+    chrome.downloads.onCreated.addListener(listener);
+  });
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = baseOf(filename);
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  return created;
+}
+
 export async function trackedSave(file, {filename, saveAs = true, signal, conflictAction = 'uniquify', cleanup} = {}) {
   const objectURL = URL.createObjectURL(file);
+  const blobName = objectURL.split('/').pop();
   try {
-    const id = await startDownload({url: objectURL, filename, saveAs: !!saveAs, conflictAction});
+    let id, fallback = '';
+    if (await namingConflict()) {
+      id = await anchorDownload(objectURL, filename);
+      fallback = 'anchor';
+    } else {
+      id = await startDownload({url: objectURL, filename, saveAs: !!saveAs, conflictAction});
+      const actual = baseOf(await determinedName(id, signal));
+      if (actual && actual.startsWith(blobName) && !baseOf(filename).startsWith(blobName)) {
+        // Our name was overridden: drop the UUID-named copy and save again.
+        await chrome.downloads.cancel(id).catch(() => {});
+        await chrome.downloads.removeFile(id).catch(() => {});
+        await chrome.downloads.erase({id}).catch(() => {});
+        await rememberNamingConflict();
+        id = await anchorDownload(objectURL, filename);
+        fallback = 'anchor';
+      }
+    }
     await waitForDownload(id, signal);
     const item = await downloadItem(id);
     if (cleanup) await cleanup();
-    return {id, name: downloadBaseName(item), item};
+    return {id, name: downloadBaseName(item), item, fallback};
   } finally {
     URL.revokeObjectURL(objectURL);
   }

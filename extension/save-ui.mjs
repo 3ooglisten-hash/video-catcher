@@ -101,9 +101,11 @@ export function createSaveUI() {
     $('method-detail').textContent = view.methodDetail;
   }
 
-  function complete(filename, method, {downloadId = null, handle = null} = {}) {
+  function complete(filename, method, {downloadId = null, handle = null, fallback = ''} = {}) {
     $('completed-name').textContent = filename;
-    $('completed-method').textContent = completionView(method);
+    $('completed-method').textContent = completionView(method) + (fallback === 'anchor'
+      ? ' 다른 확장 프로그램이 다운로드 이름을 바꾸고 있어, 이름을 지키기 위해 브라우저 기본 다운로드 방식으로 저장했습니다. 저장 위치는 브라우저의 ‘다운로드 전에 각 파일의 저장 위치 확인’ 설정을 따르며 하위 폴더는 만들지 않습니다.'
+      : '');
     $('saved-folder')?.show?.({downloadId, direct: method.includes('to-file'), handle});
     void showCompletionNotice(method);
     startLabel('다시 저장');

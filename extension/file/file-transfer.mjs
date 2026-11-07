@@ -58,6 +58,7 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
   page.pageRetryAvailable = false;
   $('page-retry').hidden = true;
   $('page-retry-note').hidden = true;
+  if ($('redirect-approval')) $('redirect-approval').hidden = true;
   page.controller = new AbortController();
   const signal = page.controller.signal;
   page.buttons();
@@ -170,6 +171,7 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
       const saved = await deliverDownload(deliverable, filename, {ask, signal});
       delivering = false;
       downloadId = saved.id;
+      page.namingFallback = saved.fallback || '';
       savedFilename = saved.name || savedFilename;
       await rememberSave({kind: 'download', id: downloadId, name: savedFilename});
     } else if (direct) {
@@ -181,7 +183,7 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
     page.spoolInfo = null;
     $('progress').value = 100;
     $('sticky-progress').value = 100;
-    page.ui.complete(savedFilename, page.saveMode, {downloadId, handle: direct ? directHandle : null});
+    page.ui.complete(savedFilename, page.saveMode, {downloadId, handle: direct ? directHandle : null, fallback: page.namingFallback});
     const resumeNote = [resumedFrom ? `${formatBytes(resumedFrom)}는 이어받기로 재사용` : '', page.autoResumes ? `끊긴 연결을 ${page.autoResumes}회 자동으로 이어받음` : ''].filter(Boolean).join(' · ');
     page.autoResumes = 0;
     page.status(`저장 완료 · ${formatBytes(bytes)}${resumeNote ? ` · ${resumeNote}` : ''}. 이제 이 탭을 닫아도 됩니다.`, false, 'complete');
@@ -233,6 +235,9 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
   if (['SOURCE_NOT_FOUND', 'SOURCE_FRAME_GONE', 'SOURCE_AMBIGUOUS'].includes(page.errorCode)) {
     await page.refreshSources();
   }
+  if (page.errorCode === 'REQUEST_REDIRECT_BLOCKED' && !usePage) {
+    await page.offerRedirect(saveOverride);
+  }
 }
 
 export async function retryFileDelivery(page) {
@@ -250,7 +255,7 @@ export async function retryFileDelivery(page) {
     page.pendingDelivery = null;
     page.spoolInfo = null;
     $('resave').hidden = true;
-    page.ui.complete(name, page.saveMode, {downloadId: saved.id});
+    page.ui.complete(name, page.saveMode, {downloadId: saved.id, fallback: saved.fallback});
     page.status(`저장 완료 · ${formatBytes(pending.bytes || 0)}. 이제 이 탭을 닫아도 됩니다.`, false, 'complete');
     await reportQueue(page, 'done', {name, downloadId: saved.id});
   } catch (error) {

@@ -255,6 +255,71 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     ok('real-navigation-unbinds', !afterNav.source, JSON.stringify(afterNav));
     await video.close(); await save.close();
   }
+  // 15. Ordinary files behind a redirect (the page's own player followed it)
+  {
+    const video = await open('http://localhost:8766/tests/e2e/videopage-redirect.html');
+    await sleep(3000);
+    const listed = await control.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({url: 'http://localhost:8766/tests/e2e/videopage-redirect.html'});
+      await chrome.runtime.sendMessage({type: 'SCAN', tabId: tab.id});
+      const list = await chrome.runtime.sendMessage({type: 'LIST', tabId: tab.id});
+      return {tabId: tab.id, items: list.items.map(i => ({id: i.id, kind: i.kind, url: i.url, redirectTo: i.redirectTo || ''}))};
+    });
+    for (const [name, pattern] of [['file-redirect-same-origin', /redir302\/.*src\.mp4/], ['file-redirect-cross-origin', /redirx\/.*big\.mp4/]]) {
+      const item = listed.items.find(i => i.kind === 'file' && pattern.test(i.url));
+      if (!item) { ok(name, false, 'source item not detected ' + JSON.stringify(listed.items)); continue; }
+      const before = new Set(ctx.pages());
+      await control.evaluate(async ([tabId, id]) => chrome.runtime.sendMessage({type: 'DOWNLOAD', tabId, id}), [listed.tabId, item.id]);
+      await sleep(1500);
+      const save = ctx.pages().find(p => !before.has(p) && /file\.html#/.test(p.url()));
+      await save.check('#privacy-ack');
+      if (await save.isVisible('#allow-http')) await save.check('#allow-http');
+      await save.click('#privacy-continue');
+      await save.waitForFunction(() => !document.querySelector('#start').disabled, null, {timeout: 20000});
+      await save.uncheck('#ask-location');
+      await save.click('#start');
+      const s = await settle(save);
+      ok(name, s.state === 'complete', `${s.state} | ${s.status} | redirectTo=${item.redirectTo}`);
+      await save.close();
+    }
+    await video.close();
+  }
+  // 16. Redirect only for the extension's own request: same server continues
+  //     automatically, another server waits for approval.
+  {
+    const video = await open('http://localhost:8766/tests/e2e/videopage-ownredirect.html');
+    await sleep(3000);
+    const listed = await control.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({url: 'http://localhost:8766/tests/e2e/videopage-ownredirect.html'});
+      await chrome.runtime.sendMessage({type: 'SCAN', tabId: tab.id});
+      const list = await chrome.runtime.sendMessage({type: 'LIST', tabId: tab.id});
+      return {tabId: tab.id, items: list.items.map(i => ({id: i.id, kind: i.kind, url: i.url, redirectTo: i.redirectTo || ''}))};
+    });
+    for (const [name, pattern, approve] of [['own-redirect-same-server', /redirext\/.*src\.mp4/, false], ['own-redirect-other-server-approval', /redirextx\/.*src\.mp4/, true]]) {
+      const item = listed.items.find(i => i.kind === 'file' && pattern.test(i.url));
+      if (!item) { ok(name, false, 'source item not detected ' + JSON.stringify(listed.items)); continue; }
+      const before = new Set(ctx.pages());
+      await control.evaluate(async ([tabId, id]) => chrome.runtime.sendMessage({type: 'DOWNLOAD', tabId, id}), [listed.tabId, item.id]);
+      await sleep(1500);
+      const save = ctx.pages().find(p => !before.has(p) && /file\.html#/.test(p.url()));
+      await save.check('#privacy-ack');
+      if (await save.isVisible('#allow-http')) await save.check('#allow-http');
+      await save.click('#privacy-continue');
+      await save.waitForFunction(() => !document.querySelector('#start').disabled, null, {timeout: 20000});
+      await save.uncheck('#ask-location');
+      await save.click('#start');
+      let host = '';
+      if (approve) {
+        await save.waitForSelector('#redirect-approval:not([hidden])', {timeout: 20000});
+        host = await save.textContent('#redirect-host');
+        await save.click('#redirect-follow');
+      }
+      const s = await settle(save);
+      ok(name, s.state === 'complete' && (!approve || host === '127.0.0.1:8767'), `${s.state} | ${s.status} | host=${host} | redirectTo=${item.redirectTo}`);
+      await save.close();
+    }
+    await video.close();
+  }
   // 12. Recent page lists saves and spool usage
   {
     await control.reload();

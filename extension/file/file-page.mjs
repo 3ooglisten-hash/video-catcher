@@ -109,6 +109,38 @@ export class FilePage {
     if (show) note.textContent = `이전에 받은 ${formatBytes(info.bytes)}${info.meta?.total ? ` / ${formatBytes(info.meta.total)}` : ''}를 이 브라우저에 보관하고 있습니다. 저장을 시작하면 이어서 받습니다(서버가 지원하는 경우).`;
   }
 
+  // REQUEST_REDIRECT_BLOCKED: the worker saw where the server wanted to send
+  // our own request. Same server -> continue (tracked saves restart on their
+  // own); another server -> show its host and wait for the person.
+  async offerRedirect(saveOverride = '') {
+    let target;
+    try { target = await chrome.runtime.sendMessage({type: 'REDIRECT_TARGET', jobId: this.jobId}); } catch { return; }
+    if (!target?.ok) return;
+    if (target.approved && this.saveMode !== 'stream-to-file') {
+      await this.followRedirect(false, saveOverride);
+      return;
+    }
+    $('redirect-host').textContent = target.host;
+    $('redirect-approval').hidden = false;
+    this.pendingRedirect = {saveOverride, approved: !target.sameOrigin};
+    $('redirect-follow').focus();
+  }
+
+  async followRedirect(approved, saveOverride = '') {
+    const reply = await chrome.runtime.sendMessage({type: 'FOLLOW_REDIRECT', jobId: this.jobId, approved}).catch(() => null);
+    $('redirect-approval').hidden = true;
+    this.pendingRedirect = null;
+    if (!reply?.ok) {
+      this.status(reply?.code === 'REDIRECT_LIMIT' ? '이동 요청이 너무 많아 중단했습니다. (REDIRECT_LIMIT)' : '이동할 주소를 확인하지 못했습니다. 원본 페이지에서 영상을 새로고침한 뒤 다시 선택해 주세요.', true, 'error');
+      return;
+    }
+    this.job = reply.job;
+    $('host').textContent = new URL(this.job.url).hostname;
+    this.spoolInfo = null;
+    this.status('이동한 주소에서 다시 받습니다.', false, 'receiving');
+    await this.start(saveOverride);
+  }
+
   keepPendingDelivery(pending) {
     this.pendingDelivery = pending;
     $('resave').hidden = false;
@@ -132,6 +164,7 @@ export class FilePage {
     $('find-source').addEventListener('click', () => this.refreshSources());
     $('diagnostic').addEventListener('click', () => copyFileDiagnostic(this));
     $('resave')?.addEventListener('click', () => retryFileDelivery(this));
+    $('redirect-follow')?.addEventListener('click', () => this.followRedirect(true, this.pendingRedirect?.saveOverride || ''));
     $('ask-location')?.addEventListener('change', async () => {
       this.settings = await saveSettings({askLocation: $('ask-location').checked});
     });

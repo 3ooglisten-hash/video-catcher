@@ -325,6 +325,7 @@ export async function startHlsTransfer(page, saveOverride = '', original = false
       const saved = await deliverDownload(deliverable, filename, {ask, signal, cleanup: staged ? () => staged.remove() : undefined});
       delivering = false;
       downloadId = saved.id;
+      page.namingFallback = saved.fallback || '';
       savedFilename = saved.name || savedFilename;
       staged = null;
       await rememberSave({kind: 'download', id: downloadId, name: savedFilename});
@@ -341,7 +342,7 @@ export async function startHlsTransfer(page, saveOverride = '', original = false
     $('sticky-progress').value = 100;
     page.playerKey.clearStagedKey();
     page.playerCryptoKeys.clear();
-    page.ui.complete(savedFilename, page.saveMode, {downloadId, handle: direct ? handle : null});
+    page.ui.complete(savedFilename, page.saveMode, {downloadId, handle: direct ? handle : null, fallback: page.namingFallback});
     if (!original) showInspection(page, direct || tracked ? '저장된 파일을 다시 읽어 검사' : '브라우저에 전달한 MP4 데이터 검사');
     const needsCheck = !original && page.inspection.status !== 'passed';
     const resumed = page.resumedPieces ? ` · 이어받기로 ${page.resumedPieces}개 구간 재사용` : '';
@@ -415,7 +416,7 @@ export async function retryDelivery(page) {
     page.pendingDelivery = null;
     page.spoolInfo = null;
     $('resave').hidden = true;
-    page.ui.complete(name, page.saveMode, {downloadId: saved.id});
+    page.ui.complete(name, page.saveMode, {downloadId: saved.id, fallback: saved.fallback});
     page.status(`저장 완료 · ${formatBytes(pending.bytes || 0)}.`, false, 'complete');
     await reportQueue(page, 'done', {name, downloadId: saved.id});
   } catch (error) {
