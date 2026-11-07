@@ -30,7 +30,7 @@ function range(value, url, previous) {
 export function parsePlaylist(text, base) {
   const lines = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).map(v => v.trim()).filter(Boolean);
   if (lines[0] !== '#EXTM3U') throw hlsError('HLS_NOT_PLAYLIST', 'HLS 재생목록이 아닙니다. 로그인이 만료되었거나 서버가 다운로드를 제한할 수 있습니다.');
-  const variants = [], segments = [], audio = [];
+  const variants = [], segments = [], audio = [], subtitles = [];
   let key=null,keyId=0,mediaSequence=0n,mediaSequenceSeen=false,mediaKeySeen=false;
   let pendingVariant, pendingDuration, pendingRange, init = null, ended = false;
   let discontinuityCount = 0, pendingDiscontinuities = 0, discontinuitySequence = 0, sequenceSeen = false;
@@ -62,7 +62,9 @@ export function parsePlaylist(text, base) {
       throw hlsError('HLS_SEQUENCE_INVALID','구간 전환 표시 형식이 올바르지 않습니다.');
     } else if (line.startsWith('#EXT-X-MEDIA:')) {
       const entry = attributes(line.slice(13));
+      if (entry.URI) { try { entry.url = resolve(entry.URI, base); } catch { entry.url = ''; } }
       if (entry.TYPE === 'AUDIO') audio.push(entry);
+      else if (entry.TYPE === 'SUBTITLES' && entry.url) subtitles.push(entry);
     } else if (line.startsWith('#EXT-X-STREAM-INF:')) {
       if (pendingVariant) throw hlsError('HLS_VARIANT_MISSING', '화질 주소가 누락된 재생목록입니다.');
       pendingVariant = attributes(line.slice(18));
@@ -83,7 +85,7 @@ export function parsePlaylist(text, base) {
     } else if (!line.startsWith('#')) {
       const url = resolve(line, base);
       if (pendingVariant) {
-        variants.push({url, bandwidth: Number(pendingVariant.BANDWIDTH) || 0, resolution: pendingVariant.RESOLUTION || '', audioGroup: pendingVariant.AUDIO || '', codecs: pendingVariant.CODECS || ''});
+        variants.push({url, bandwidth: Number(pendingVariant.BANDWIDTH) || 0, resolution: pendingVariant.RESOLUTION || '', audioGroup: pendingVariant.AUDIO || '', subtitleGroup: pendingVariant.SUBTITLES || '', codecs: pendingVariant.CODECS || ''});
         pendingVariant = undefined;
       } else {
         if (pendingDuration === undefined) throw hlsError('HLS_SEGMENT_INFO_MISSING', '영상 구간 정보가 누락되었습니다.');
@@ -98,7 +100,17 @@ export function parsePlaylist(text, base) {
   }
   if (pendingVariant || pendingDuration !== undefined || pendingRange !== undefined) throw hlsError('HLS_PLAYLIST_INCOMPLETE', '재생목록이 완전하지 않습니다.');
   if (variants.length && (segments.length || discontinuityCount || sequenceSeen || mediaSequenceSeen || mediaKeySeen || init)) throw hlsError('HLS_PLAYLIST_MIXED', '화질 목록과 영상 구간 정보가 혼합되어 있습니다.');
-  if (variants.length) return {type: 'master', variants: variants.map(v => ({...v, separateAudio: audio.some(a => a['GROUP-ID'] === v.audioGroup && a.URI)})).sort((a, b) => b.bandwidth - a.bandwidth)};
+  if (variants.length) {
+    const rendition = entry => ({group: entry['GROUP-ID'] || '', name: (entry.NAME || '').slice(0, 80), language: (entry.LANGUAGE || '').slice(0, 35),
+      default: entry.DEFAULT === 'YES', autoselect: entry.AUTOSELECT === 'YES', forced: entry.FORCED === 'YES', url: entry.url || ''});
+    const audioRenditions = audio.map(rendition), subtitleRenditions = subtitles.map(rendition);
+    return {type: 'master', audio: audioRenditions, subtitles: subtitleRenditions,
+      variants: variants.map(v => ({...v,
+        separateAudio: audioRenditions.some(a => a.group === v.audioGroup && a.url),
+        audioOptions: audioRenditions.filter(a => a.group === v.audioGroup && a.url),
+        subtitleOptions: subtitleRenditions.filter(s => s.group === v.subtitleGroup)
+      })).sort((a, b) => b.bandwidth - a.bandwidth)};
+  }
   if (!ended) throw hlsError('HLS_LIVE_UNSUPPORTED', '현재 진행 중인 라이브 스트리밍은 지원하지 않습니다. 종료된 VOD만 저장할 수 있습니다.');
   if (!segments.length) throw hlsError('HLS_SEGMENTS_EMPTY', '저장할 영상 구간을 찾지 못했습니다.');
   if (segments.length > 10000) throw hlsError('HLS_SEGMENT_LIMIT', '영상 구간이 너무 많습니다. 최대 10,000개까지 지원합니다.');

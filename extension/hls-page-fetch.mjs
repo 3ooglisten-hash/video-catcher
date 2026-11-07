@@ -62,7 +62,9 @@ export function createPageFetch(jobId, {onSource = () => {}} = {}) {
             }
             if (next.code !== 'PAGE_CHUNK') throw pageError(next.code);
             const binary = atob(next.data);
-            controller.enqueue(Uint8Array.from(binary,character => character.charCodeAt(0)));
+            const bytes = new Uint8Array(binary.length);
+            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+            controller.enqueue(bytes);
           } catch (error) { await cancel(); controller.error(error); }
         }, cancel
       }, {highWaterMark:0});

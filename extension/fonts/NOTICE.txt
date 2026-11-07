@@ -1,0 +1,17 @@
+Video Catcher · bundled font notices
+
+Tossface (Toss Face)
+- File: TossFaceFontWeb.otf (unmodified official web font)
+- Source: https://github.com/toss/tossface
+- Copyright: Copyright (c) 2022, 2023 Viva Republica, with Reserved Font Name Tossface.
+- License: Toss Face license. The complete text is in TOSSFACE-LICENSE.txt.
+- Used for: icon glyphs only (the .ui-icon layer).
+
+Pretendard
+- File: PretendardVariable.woff2 (official variable web font)
+- Source: https://github.com/orioncactus/pretendard
+- Copyright: Copyright (c) 2021, Kil Hyung-jin, with Reserved Font Name 'Pretendard'.
+- License: SIL Open Font License 1.1. The complete text is in PRETENDARD-LICENSE.txt.
+- Used for: all interface text.
+
+The fonts are bundled locally so extension pages never contact a font CDN.

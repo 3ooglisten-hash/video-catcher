@@ -1,0 +1,58 @@
+/* Toss Face icon layer. The glyph vocabulary is shared by static markup and
+   ui/icon.mjs; changing the font family here changes every icon at once. */
+.ui-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 1.22em;
+  height: 1.22em;
+  font-family: var(--font-emoji);
+  font-size: 1.08em;
+  font-style: normal;
+  font-weight: 400;
+  font-variant-emoji: emoji;
+  line-height: 1;
+  text-align: center;
+  text-decoration: none;
+  letter-spacing: 0;
+  vertical-align: -.14em;
+  user-select: none;
+}
+.ui-icon::before { content: var(--icon-glyph, "•"); }
+
+[data-icon="download"] { --icon-glyph: "📥"; }
+[data-icon="copy"] { --icon-glyph: "📋"; }
+[data-icon="refresh"] { --icon-glyph: "🔄"; }
+[data-icon="help"] { --icon-glyph: "📖"; }
+[data-icon="file"] { --icon-glyph: "📄"; }
+[data-icon="media"] { --icon-glyph: "🎬"; }
+[data-icon="arrow"] { --icon-glyph: "➡️"; }
+[data-icon="check"] { --icon-glyph: "✅"; }
+[data-icon="info"] { --icon-glyph: "ℹ️"; }
+[data-icon="alert"] { --icon-glyph: "⚠️"; }
+[data-icon="stop"] { --icon-glyph: "⏹️"; }
+[data-icon="link"] { --icon-glyph: "🔗"; }
+[data-icon="key"] { --icon-glyph: "🔑"; }
+[data-icon="folder"] { --icon-glyph: "📂"; }
+[data-icon="search"] { --icon-glyph: "🔎"; }
+[data-icon="save"] { --icon-glyph: "💾"; }
+[data-icon="party"] { --icon-glyph: "🎉"; }
+[data-icon="shield"] { --icon-glyph: "🛡️"; }
+[data-icon="lock"] { --icon-glyph: "🔒"; }
+[data-icon="settings"] { --icon-glyph: "⚙️"; }
+[data-icon="globe"] { --icon-glyph: "🌐"; }
+[data-icon="sparkle"] { --icon-glyph: "✨"; }
+[data-icon="play"] { --icon-glyph: "▶️"; }
+[data-icon="clock"] { --icon-glyph: "🕒"; }
+[data-icon="external"] { --icon-glyph: "↗️"; }
+
+.help-button .ui-icon { font-size: 19px; }
+.state-heading .ui-icon { font-size: 21px; }
+.panel-head .ui-icon { font-size: 19px; }
+.result-file .ui-icon { font-size: 23px; }
+.completed-icon { font-size: 30px; }
+.empty-icon .ui-icon { font-size: 30px; }
+.card-top > .ui-icon { font-size: 22px; }
+.spin { animation: vc-spin .9s linear infinite; }
+@keyframes vc-spin { to { transform: rotate(360deg); } }

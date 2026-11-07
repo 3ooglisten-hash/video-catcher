@@ -1,24 +1,47 @@
-import {readPlayerKeyForJob,inspectPlayerKeyCache,checkedKeyContext} from './player-key.mjs';
+import {readPlayerKeyForJob,checkPlayerKeysForJob} from './player-key.mjs';
 import {httpURL, classify, totalSize} from './media.mjs';
 import {captureContext, contextHeaders, exactURLPattern} from './request-context.mjs';
 import {pageTransfer} from './page-transfer.mjs';
 import {assertRequestTarget} from './network-security.mjs';
 import {resolveSource,sourceTarget,sourceErrorCode,findCurrentSources} from './source-routing.mjs';
 import './title-reader.js';
+import {NOTICE_TRACKED,versionLess} from './settings.mjs';
+
+// One-time notice for people who used a version before browser-tracked saving
+// (1.21.0): the completion card explains that [폴더 열기] now opens the exact
+// folder. New installs never knew the old behavior and do not see it.
+chrome.runtime.onInstalled.addListener(details=>{
+  if(details.reason==='update' && details.previousVersion && versionLess(details.previousVersion,'1.21.0'))
+    chrome.storage.local.set({[NOTICE_TRACKED]:true}).catch(()=>{});
+});
 
 const queues = new Map();
 const keyOperations = new Map();
-const snapshotOperations = new Map();
-function cancelKeyOperations(tabId){for(const operation of [...keyOperations.values(),...snapshotOperations.values()])if(operation.tabId===tabId || operation.sourceTabId===tabId)operation.controller.abort();}
+function cancelKeyOperations(tabId){for(const operation of keyOperations.values())if(operation.tabId===tabId || operation.sourceTabId===tabId)operation.controller.abort();}
 chrome.tabs.onRemoved.addListener(cancelKeyOperations);
-chrome.tabs.onUpdated.addListener((tabId,change)=>{if(change.url)cancelKeyOperations(tabId);});
 const requests = new Map();
 const recentContexts = new Map();
+const redirects = new Map();
 const contextKey = (tabId,documentId,frameId,url) => `${tabId}:${documentId || `frame-${frameId}`}:${httpURL(url)}`;
+const redirectKey = (tabId,url) => `${tabId}:${url}`;
 function forgetContexts(tabId) {for (const [key,value] of recentContexts) if (value.tabId===tabId) recentContexts.delete(key);}
+function forgetRedirects(tabId) {for (const [key,value] of redirects) if (value.tabId===tabId) redirects.delete(key);}
 function trimRecentContexts(now=Date.now()){
   for(const [key,value] of recentContexts)if(now-(value.created || 0)>15*60*1000)recentContexts.delete(key);
   while(recentContexts.size>400)recentContexts.delete(recentContexts.keys().next().value);
+  for(const [key,value] of redirects)if(now-(value.created || 0)>15*60*1000)redirects.delete(key);
+  while(redirects.size>400)redirects.delete(redirects.keys().next().value);
+}
+// Resolve a redirect chain to the final target. The page player already
+// followed these hops, so the target is an observed address, not a guess.
+function finalRedirect(tabId,url){
+  let current=url;
+  for(let depth=0;depth<8;depth++){
+    const next=redirects.get(redirectKey(tabId,current))?.to;
+    if(!next || next===current)return current!==url?current:'';
+    current=next;
+  }
+  return '';
 }
 const sourceStarts = new Map();
 const key = id => `tab:${id}`;
@@ -64,6 +87,8 @@ function merge(state, candidate, frameId, sourceDocument) {
   }
   item.kind = kind;
   if (candidate.requestContext) item.requestContext = candidate.requestContext;
+  if (candidate.redirectTo && classify(candidate.redirectTo) === 'hls') item.redirectTo = candidate.redirectTo;
+  if (candidate.redirectFrom) item.redirectFrom = candidate.redirectFrom;
   const sameDocument=sourceDocument?.documentId && sourceDocument.documentId===item.sourceDocument?.documentId;
   if (sourceDocument && (!item.sourceDocument || sameDocument || (candidate.source==='player' && (candidate.playing || !item.playing)) || (candidate.requestContext && !item.playing))) {
     item.sourceDocument={...(sameDocument ? item.sourceDocument : {}),...sourceDocument};
@@ -78,16 +103,22 @@ function merge(state, candidate, frameId, sourceDocument) {
   }
   item.source = candidate.source === 'player' ? 'player' : item.source || candidate.source;
   item.lastSeen = Date.now();
-  if (state.items.length > 60) state.items.splice(0, state.items.length - 60);
+  if (state.items.length > 60) {
+    // Evict the least recently seen, non-playing entries first.
+    const order=[...state.items].sort((a,b)=>Number(!!a.playing)-Number(!!b.playing) || (a.lastSeen||0)-(b.lastSeen||0));
+    const drop=new Set(order.slice(0,state.items.length-60));
+    state.items=state.items.filter(entry=>!drop.has(entry));
+  }
 }
 
 chrome.webRequest.onBeforeRequest.addListener(details => {
-  if (details.tabId >= 0) {forgetContexts(details.tabId);serial(details.tabId, () => persist(details.tabId, empty()));serial(-3,()=>clearSourceBindings(details.tabId));}
+  if (details.tabId >= 0) {forgetContexts(details.tabId);forgetRedirects(details.tabId);serial(details.tabId, () => persist(details.tabId, empty()));serial(-3,()=>clearSourceBindings(details.tabId));}
 }, {urls: ['http://*/*', 'https://*/*'], types: ['main_frame']});
 
 chrome.webRequest.onSendHeaders.addListener(details => {
   if (details.tabId < 0 || details.method !== 'GET' || details.initiator === chrome.runtime.getURL('').slice(0, -1)) return;
   const requestContext = captureContext(details.requestHeaders || [], details.url);
+  const redirectTo = finalRedirect(details.tabId, details.url);
   requests.set(details.requestId, requestContext);
   recentContexts.set(contextKey(details.tabId,details.documentId,details.frameId,details.url),{tabId:details.tabId,requestContext,created:Date.now()});
   trimRecentContexts();
@@ -95,7 +126,7 @@ chrome.webRequest.onSendHeaders.addListener(details => {
   // Requests served entirely from memory may still need recovery later.
   if (classify(details.url)) serial(details.tabId, async () => {
     const state = await getState(details.tabId);
-    merge(state, {url:details.url, source:'network', requestContext}, details.frameId,
+    merge(state, {url:details.url, source:'network', requestContext,redirectTo}, details.frameId,
       {tabId:details.tabId, frameId:details.frameId, documentId:details.documentId});
     await persist(details.tabId,state);
   });
@@ -105,15 +136,45 @@ const forgetRequest = details => requests.delete(details.requestId);
 chrome.webRequest.onCompleted.addListener(forgetRequest, {urls:['http://*/*','https://*/*']});
 chrome.webRequest.onErrorOccurred.addListener(forgetRequest, {urls:['http://*/*','https://*/*']});
 
+// HLS sites often redirect a short page-local playlist address to a CDN.
+// Remember the browser's own redirect chain so the save screen can request the
+// final, directly reachable playlist instead of failing on the redirect source.
+chrome.webRequest.onBeforeRedirect.addListener(details => {
+  if (details.tabId < 0) return;
+  const from = httpURL(details.url), to = httpURL(details.redirectUrl);
+  if (!from || !to || from === to) return;
+  redirects.set(redirectKey(details.tabId,from), {tabId:details.tabId,to,created:Date.now()});
+  trimRecentContexts();
+  const final = finalRedirect(details.tabId,from);
+  if (!final || classify(final) !== 'hls') return;
+  serial(details.tabId, async () => {
+    const state = await getState(details.tabId);
+    let source = null;
+    for (const item of state.items) {
+      // A second hop must also update earlier sources, not only the hop just seen.
+      if (item.url === final || finalRedirect(details.tabId,item.url) !== final) continue;
+      item.redirectTo = final;
+      source ||= item.sourceDocument ? item : null;
+    }
+    if (source) merge(state, {url:final, mime:'application/vnd.apple.mpegurl', source:'network', redirectFrom:from}, details.frameId, source.sourceDocument);
+    else {
+      const target = state.items.find(item=>item.url===final);
+      if (target) target.redirectFrom = from;
+    }
+    await persist(details.tabId,state);
+  });
+}, {urls:['http://*/*','https://*/*'], types:['media','xmlhttprequest','other']});
+
 chrome.webRequest.onHeadersReceived.addListener(details => {
   if (details.tabId < 0 || details.initiator === chrome.runtime.getURL('').slice(0, -1) || details.method !== 'GET' || ![200, 206].includes(details.statusCode)) return;
   const headers = details.responseHeaders || [];
   const mime = headers.find(h => h.name.toLowerCase() === 'content-type')?.value || '';
   if (!classify(details.url, mime)) return;
   const requestContext = requests.get(details.requestId);
+  const redirectTo = finalRedirect(details.tabId, details.url);
   serial(details.tabId, async () => {
     const state = await getState(details.tabId);
-    merge(state, {url: details.url, mime, size: totalSize(headers), source: 'network', requestContext}, details.frameId,
+    merge(state, {url: details.url, mime, size: totalSize(headers), source: 'network', requestContext,redirectTo}, details.frameId,
       {tabId:details.tabId, frameId:details.frameId, documentId:details.documentId});
     await persist(details.tabId, state);
   });
@@ -121,6 +182,7 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
 
 chrome.tabs.onRemoved.addListener(id => {
   forgetContexts(id);
+  forgetRedirects(id);
   serial(id, () => chrome.storage.session.remove(key(id)));
   serial(-3,()=>clearSourceBindings(id));
 });
@@ -145,14 +207,36 @@ async function removeRules(ids) {
   if (ids?.length) await serial(-1, () => chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:ids}));
 }
 
-async function clearSourceBindings(sourceTabId){
+const withoutHash=value=>{try{const url=new URL(value);url.hash='';return url.href;}catch{return '';}};
+// The main document of a tab, or '' when it cannot be read (navigating, closed,
+// restricted page). Used to tell a real navigation from pushState/hash updates.
+async function mainDocumentId(tabId){
+  try{const [result]=await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},func:()=>true});return result?.documentId || '';}
+  catch{return '';}
+}
+function cancelKeyOperationsForJob(jobId){for(const operation of keyOperations.values())if(operation.jobId===jobId)operation.controller.abort();}
+// A source tab navigated. Same-document changes (SPA pushState, #t=30) keep the
+// job bound: the player, its key cache and the captured headers are unchanged.
+// A real navigation removes the page binding. Queued jobs keep only their
+// captured request headers so they can still run without the original page.
+async function clearSourceBindings(sourceTabId,{url=''}={}){
   const all=await chrome.storage.session.get(null);
-  for(const [storageKey,job] of Object.entries(all)){
-    if(!storageKey.startsWith('job:') || job.sourceTabId!==sourceTabId)continue;
+  const jobs=Object.entries(all).filter(([storageKey,job])=>storageKey.startsWith('job:') && job.sourceTabId===sourceTabId);
+  if(!jobs.length)return;
+  const documentId=url ? await mainDocumentId(sourceTabId) : '';
+  for(const [storageKey,job] of jobs){
+    const sameDocument=!!url && (job.sourcePageDocumentId ? !!documentId && documentId===job.sourcePageDocumentId
+      : !!withoutHash(url) && withoutHash(url)===withoutHash(job.sourcePageURL));
+    if(sameDocument){
+      if(job.sourcePageURL!==url){job.sourcePageURL=url;await chrome.storage.session.set({[storageKey]:job});}
+      continue;
+    }
     const jobId=storageKey.slice(4);
+    cancelKeyOperationsForJob(jobId);
     await sourceTransfer({...job,jobId},'cancel-all').catch(()=>{});
-    try{await removeRules(job.ruleIds);job.ruleIds=[];}catch{}
-    for(const field of ['sourceTabId','sourcePageURL','sourcePageDocumentId','sourceDocument','sourceDiagnostics','requestContext'])delete job[field];
+    const keepHeaders=!!job.queued;
+    if(!keepHeaders){try{await removeRules(job.ruleIds);job.ruleIds=[];}catch{}}
+    for(const field of ['sourceTabId','sourcePageURL','sourcePageDocumentId','sourceDocument','sourceDiagnostics',...(keepHeaders?[]:['requestContext'])])delete job[field];
     await chrome.storage.session.set({[storageKey]:job});
   }
 }
@@ -242,6 +326,10 @@ async function handle(message, sender) {
   }
   // Content scripts can report media, but cannot trigger privileged UI actions.
   if (!sender.url?.startsWith(chrome.runtime.getURL('')) || sender.id !== chrome.runtime.id) throw new Error('확장프로그램 화면에서 실행해 주세요.');
+  if(['QUEUE_LIST','QUEUE_RESULT','QUEUE_CLEAR','QUEUE_SKIP','QUEUE_CONSENT'].includes(message.type))return queueControl(message,sender);
+  if(message.type==='QUEUE_RESUME'){
+    return serial(-4,async()=>{const queue=await readQueue();queue.paused=false;await writeQueue(queue);await pumpQueue();return {ok:true};});
+  }
   if(message.type==='DOCUMENT_READY'){
     if(!sender.tab)return {ok:true};
     return serial(-3,async()=>{const id=(await chrome.storage.session.get('job-tab:'+sender.tab.id))['job-tab:'+sender.tab.id];
@@ -249,7 +337,7 @@ async function handle(message, sender) {
         if(job && sender.url!==chrome.runtime.getURL((job.kind==='file'?'file':'hls')+'.html#'+id))await expireJob(id,job,sender.tab.id);}
       return {ok:true};});
   }
-  if(['SETUP_JOB','PAGE_TRANSFER','READ_PLAYER_KEY','CANCEL_PLAYER_KEY','CHECK_PLAYER_KEY_CACHE','CANCEL_PLAYER_KEY_CACHE','FOCUS_SOURCE_TAB','VERIFY_SOURCE_DOCUMENT','FIND_FILE_SOURCES','SELECT_FILE_SOURCE','APPROVE_TARGET_ORIGINS','ENABLE_HTTP_FOR_JOB','ACKNOWLEDGE_NETWORK'].includes(message.type) && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.jobId || ''))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
+  if(['SETUP_JOB','PAGE_TRANSFER','READ_PLAYER_KEY','CHECK_PLAYER_KEYS','CANCEL_PLAYER_KEY','FIND_FILE_SOURCES','SELECT_FILE_SOURCE','APPROVE_TARGET_ORIGINS','ENABLE_HTTP_FOR_JOB','ACKNOWLEDGE_NETWORK'].includes(message.type) && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.jobId || ''))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
   if (['FIND_FILE_SOURCES','SELECT_FILE_SOURCE'].includes(message.type)) {
     return serial(-3,async()=>{
       const jobKey=`job:${message.jobId}`;
@@ -288,13 +376,26 @@ async function handle(message, sender) {
       return {ok:true,job:next};
     });
   }
-  if (message.type === 'READ_PLAYER_KEY' || message.type === 'CANCEL_PLAYER_KEY') {
+  if (message.type === 'READ_PLAYER_KEY' || message.type === 'CHECK_PLAYER_KEYS' || message.type === 'CANCEL_PLAYER_KEY') {
     const jobKey='job:'+message.jobId,job=(await chrome.storage.session.get(jobKey))[jobKey];
     if(!job || !job.networkAcknowledged || job.privacyDocumentId!==sender.documentId || job.kind!=='hls' || !sender.tab || job.tabId!==sender.tab.id ||
        !job.saveDocumentId || job.saveDocumentId!==sender.documentId || sender.url!==chrome.runtime.getURL('hls.html#'+message.jobId))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.requestId || ''))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
     const operationKey=message.jobId+':'+message.requestId;
     if(message.type==='CANCEL_PLAYER_KEY'){keyOperations.get(operationKey)?.controller.abort();return {ok:true};}
+    if(message.type==='CHECK_PLAYER_KEYS'){
+      // Status-only: reports which KEY declarations are visible in the source
+      // player's cache. Never returns key bytes and never starts a request.
+      if([...keyOperations.values()].some(op=>op.jobId===message.jobId))return {ok:false,code:'PAGE_BUSY'};
+      const checkController=new AbortController();keyOperations.set(operationKey,{controller:checkController,jobId:message.jobId,tabId:sender.tab.id,sourceTabId:job.sourceTabId});
+      let checkResult;
+      try{checkResult=await checkPlayerKeysForJob(job,message.targets,chrome,{signal:checkController.signal,requestId:message.requestId});}
+      finally{keyOperations.delete(operationKey);}
+      const checkCurrent=(await chrome.storage.session.get(jobKey))[jobKey];
+      let checkTab;try{checkTab=await chrome.tabs.get(sender.tab.id);}catch{}
+      if(!checkCurrent || checkCurrent.tabId!==job.tabId || checkCurrent.saveDocumentId!==job.saveDocumentId || checkTab?.url!==sender.url)return {ok:false,code:'SOURCE_JOB_EXPIRED'};
+      return checkResult;
+    }
     let url=httpURL(message.url);if(!url)return {ok:false,code:'HLS_PLAYER_KEY_NOT_READY'};
     try{url=assertRequestTarget(url,{allowHttp:false,allowedOrigins:job.allowedOrigins || [],purpose:'key'});}
     catch(error){return {ok:false,code:error.code || 'REQUEST_POLICY_BLOCKED'};}
@@ -310,76 +411,6 @@ async function handle(message, sender) {
     }
     // Return only to the bound save document. No storage or shared cache.
     return result;
-  }
-  if(['CHECK_PLAYER_KEY_CACHE','CANCEL_PLAYER_KEY_CACHE','FOCUS_SOURCE_TAB','VERIFY_SOURCE_DOCUMENT'].includes(message.type)){
-    const jobKey='job:'+message.jobId,job=(await chrome.storage.session.get(jobKey))[jobKey];
-    if(!job||!job.networkAcknowledged||job.privacyDocumentId!==sender.documentId||job.kind!=='hls'||!sender.tab||job.tabId!==sender.tab.id||
-       !job.saveDocumentId||job.saveDocumentId!==sender.documentId||sender.url!==chrome.runtime.getURL('hls.html#'+message.jobId))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
-    const operationId=message.requestId;
-    if(['CHECK_PLAYER_KEY_CACHE','CANCEL_PLAYER_KEY_CACHE'].includes(message.type)&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(operationId||''))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
-    if(message.type==='CANCEL_PLAYER_KEY_CACHE'){snapshotOperations.get(message.jobId+':'+operationId)?.controller.abort();return {ok:true};}
-    const pinned=async()=>{
-      const source=job.sourceDocument,sourceTabId=job.sourceTabId??source?.tabId;
-      if(!source||source.tabId!==sourceTabId||!Number.isInteger(source.frameId)||!source.documentId||!job.sourcePageURL||!job.sourcePageDocumentId)return {ok:false,code:'SOURCE_FRAME_GONE'};
-      let tab;try{tab=await chrome.tabs.get(sourceTabId);}catch{return {ok:false,code:'SOURCE_TAB_CLOSED'};}
-      if(tab.discarded)return {ok:false,code:'SOURCE_TAB_DISCARDED'};
-      // A single-page app can change the visible URL without replacing its
-      // document. Bind this operation to browser document IDs, and reject an
-      // in-flight navigation before examining the page.
-      if(tab.pendingUrl)return {ok:false,code:'SOURCE_CHANGED'};
-      let top,frame;
-      try{
-        [top]=await chrome.scripting.executeScript({target:{tabId:sourceTabId,frameIds:[0]},func:()=>null});
-        [frame]=await chrome.scripting.executeScript({target:sourceTarget(source),func:()=>null});
-      }catch(error){return {ok:false,code:sourceErrorCode(error)};}
-      if(top?.documentId!==job.sourcePageDocumentId)return {ok:false,code:'SOURCE_CHANGED'};
-      if(frame?.documentId!==source.documentId)return {ok:false,code:'SOURCE_CHANGED'};
-      return {ok:true,source,sourceTabId,tab};
-    };
-    const checked=await pinned();if(!checked.ok)return checked;
-    if(message.type==='VERIFY_SOURCE_DOCUMENT')return {ok:true};
-    if(message.type==='FOCUS_SOURCE_TAB'){
-      try{await chrome.tabs.update(checked.sourceTabId,{active:true});return {ok:true};}
-      catch(error){return {ok:false,code:sourceErrorCode(error)};}
-    }
-    const raw=message.groups;
-    if(!Array.isArray(raw)||raw.length>256)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-    const groups=[],ids=new Set();let contexts=0,payloadChars=0;
-    for(const value of raw){
-      if(!value||!Number.isSafeInteger(value.id)||value.id<1||ids.has(value.id)||value.supported!==true||typeof value.truncated!=='boolean'||!Array.isArray(value.contexts))return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-      ids.add(value.id);
-      let keyURL;try{keyURL=new URL(value.keyURL);}catch{return {ok:false,code:'KEY_SNAPSHOT_INVALID'};}
-      if(keyURL.protocol!=='https:'||keyURL.href!==value.keyURL||keyURL.username||keyURL.password)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-      payloadChars+=keyURL.href.length;if(payloadChars>1_500_000)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-      if(value.contexts.length>10000-contexts)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-      const cleanContexts=[];
-      for(const context of value.contexts){
-        const clean=checkedKeyContext(context);if(!clean)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-        const parsed=new URL(clean.url);if(parsed.username||parsed.password)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-        contexts++;payloadChars+=clean.url.length+clean.sequence.length+80;
-        if(payloadChars>1_500_000)return {ok:false,code:'KEY_SNAPSHOT_INVALID'};
-        cleanContexts.push(clean);
-      }
-      groups.push({id:value.id,keyURL:keyURL.href,startSeconds:Number.isFinite(value.startSeconds)&&value.startSeconds>=0?value.startSeconds:0,
-        supported:true,truncated:value.truncated,contexts:cleanContexts});
-    }
-    const operationKey=message.jobId+':'+operationId;
-    if(snapshotOperations.has(operationKey))return {ok:false,code:'PAGE_BUSY'};
-    const controller=new AbortController();snapshotOperations.set(operationKey,{controller,jobId:message.jobId,tabId:sender.tab.id,sourceTabId:checked.sourceTabId});
-    let scan;
-    try{
-      const results=await chrome.scripting.executeScript({target:sourceTarget(checked.source),world:'MAIN',func:inspectPlayerKeyCache,args:[job.url,groups]});
-      if(controller.signal.aborted){const currentSource=await pinned();return currentSource.ok?{ok:false,code:'PAGE_CANCELED'}:currentSource;}
-      scan=results.find(result=>result.documentId===checked.source.documentId&&result.frameId===checked.source.frameId)?.result;
-      if(!scan)return {ok:false,code:'SOURCE_FRAME_GONE'};
-      const after=await pinned();if(!after.ok)return after;
-      const current=(await chrome.storage.session.get(jobKey))[jobKey];
-      let saveTab;try{saveTab=await chrome.tabs.get(sender.tab.id);}catch{}
-      if(!current||current.tabId!==job.tabId||current.saveDocumentId!==job.saveDocumentId||saveTab?.url!==sender.url)return {ok:false,code:'SOURCE_JOB_EXPIRED'};
-      const states=Array.isArray(scan.states)?scan.states.filter(item=>ids.has(item.id)&&['confirmed','unconfirmed','unavailable'].includes(item.state)).map(item=>({id:item.id,state:item.state})):[];
-      return {ok:true,states};
-    }catch(error){if(controller.signal.aborted){const currentSource=await pinned();return currentSource.ok?{ok:false,code:'PAGE_CANCELED'}:currentSource;}return {ok:false,code:sourceErrorCode(error)};}
-    finally{snapshotOperations.delete(operationKey);}
   }
   if (message.type === 'PAGE_TRANSFER') {
     const job = (await chrome.storage.session.get(`job:${message.jobId}`))[`job:${message.jobId}`];
@@ -484,8 +515,38 @@ async function handle(message, sender) {
   }
   const item = state.items.find(v => v.id === message.id);
   if (!item) throw new Error('영상 목록이 바뀌었습니다. 다시 찾아 주세요.');
+  if (message.type === 'QUEUE_ADD') {
+    if (!['file','hls'].includes(item.kind)) throw new Error('DASH는 대기열에 추가할 수 없습니다.');
+    if (new URL(item.url).protocol !== 'https:') throw new Error('HTTP 영상은 대기열에서 지원하지 않습니다. 저장 설정에서 개별로 저장해 주세요.');
+    const consent=(await chrome.storage.local.get('queue-consent'))['queue-consent'];
+    if (consent!==true) return {ok:false,code:'QUEUE_CONSENT_REQUIRED'};
+    return serial(-4,async()=>{
+      const queue=await readQueue();
+      if (queue.items.filter(entry=>['waiting','running'].includes(entry.status)).length>=30) throw new Error('대기열에는 최대 30개까지 넣을 수 있습니다.');
+      const redirected = item.kind==='hls' ? httpURL(item.redirectTo) : null;
+      const targetURL = redirected && classify(redirected) === 'hls' ? redirected : item.url;
+      if (queue.items.some(entry=>entry.url===targetURL && ['waiting','running'].includes(entry.status))) throw new Error('이미 대기열에 있는 영상입니다.');
+      const job=await createJob(state,item,tabId,{queued:true});
+      queue.items.push({id:crypto.randomUUID(),jobId:job.jobId,kind:item.kind,title:job.title.slice(0,120),url:targetURL,status:'waiting',added:Date.now()});
+      await writeQueue(queue);
+      await pumpQueue();
+      return {ok:true,queued:queue.items.filter(entry=>['waiting','running'].includes(entry.status)).length};
+    });
+  }
   if ((message.type === 'DOWNLOAD' && item.kind === 'file') || (message.type === 'OPEN_HLS' && item.kind === 'hls')) {
+    const job=await createJob(state,item,tabId);
+    const created = await chrome.tabs.create({url: chrome.runtime.getURL(`${item.kind === 'file' ? 'file' : 'hls'}.html#${job.jobId}`)});
+    await chrome.storage.session.set({[`job-tab:${created.id}`]: job.jobId});
+    return {ok: true};
+  }
+  throw new Error('지원하지 않는 동작입니다.');
+}
+
+async function createJob(state,item,tabId,{queued=false}={}){
+  {
     const tab = await chrome.tabs.get(tabId);
+    const redirected = item.kind === 'hls' ? httpURL(item.redirectTo) : null;
+    const targetURL = redirected && classify(redirected) === 'hls' ? redirected : item.url;
     let sourcePageDocumentId;
     // Refresh the main page title at the user's save click, including SPA pages.
     try {
@@ -495,13 +556,110 @@ async function handle(message, sender) {
       state.frames['0'] = {...state.frames['0'],title:titleCandidate(result?.result)};
     } catch {}
     const jobId = crypto.randomUUID();
-    await chrome.storage.session.set({[`job:${jobId}`]: {kind:item.kind, url:item.url, mime:item.mime || '', requestContext:item.requestContext || null, sourceDocument:item.sourceDocument || null, sourceTabId:tabId,sourcePageURL:tab.url,sourcePageDocumentId,allowedOrigins:[new URL(item.url).origin],httpAllowed:false,networkAcknowledged:false,version:chrome.runtime.getManifest().version, title:videoTitle(state,item,tab.title || 'video'), created:Date.now()}});
-    const created = await chrome.tabs.create({url: chrome.runtime.getURL(`${item.kind === 'file' ? 'file' : 'hls'}.html#${jobId}`)});
-    await chrome.storage.session.set({[`job-tab:${created.id}`]: jobId});
-    return {ok: true};
+    const job={kind:item.kind, url:targetURL, mime:item.mime || '', size:Number.isSafeInteger(item.size) ? item.size : 0, requestContext:item.requestContext || null, sourceDocument:item.sourceDocument || null, sourceTabId:tabId,sourcePageURL:tab.url,sourcePageDocumentId,allowedOrigins:[new URL(targetURL).origin],httpAllowed:false,networkAcknowledged:false,version:chrome.runtime.getManifest().version, title:videoTitle(state,item,tab.title || 'video'), created:Date.now(),...(queued?{queued:true}:{})};
+    await chrome.storage.session.set({[`job:${jobId}`]: job});
+    return {...job,jobId};
   }
-  throw new Error('지원하지 않는 동작입니다.');
 }
+
+// ---- Sequential queue (일괄 저장) ------------------------------------------
+// Each queued item is an ordinary save job. One background tab ("runner")
+// opens the next job's save page, which acknowledges, selects the default
+// quality and saves without location dialogs into 다운로드/영상 담기/. The
+// page reports back with QUEUE_RESULT and the runner moves on.
+async function readQueue(){
+  const queue=(await chrome.storage.session.get('queue')).queue;
+  return queue && Array.isArray(queue.items) ? queue : {items:[],runnerTabId:null,paused:false};
+}
+async function writeQueue(queue){
+  queue.items=queue.items.slice(-60);
+  await chrome.storage.session.set({queue});
+  const active=queue.items.filter(entry=>['waiting','running','attention'].includes(entry.status)).length;
+  await chrome.action.setBadgeText({text:active?`${active}↓`:''}).catch(()=>{});
+}
+async function pumpQueue(){
+  const queue=await readQueue();
+  if(queue.paused || queue.items.some(entry=>['running','attention'].includes(entry.status)))return;
+  const next=queue.items.find(entry=>entry.status==='waiting');
+  if(!next){
+    // Leave a finished runner tab open so its last result stays visible.
+    return;
+  }
+  const job=(await chrome.storage.session.get('job:'+next.jobId))['job:'+next.jobId];
+  if(!job){next.status='failed';next.code='SOURCE_JOB_EXPIRED';await writeQueue(queue);return pumpQueue();}
+  next.status='running';next.started=Date.now();
+  const url=chrome.runtime.getURL(`${next.kind==='file'?'file':'hls'}.html#${next.jobId}`);
+  let tabId=queue.runnerTabId;
+  if(Number.isInteger(tabId)){try{await chrome.tabs.get(tabId);}catch{tabId=null;}}
+  if(Number.isInteger(tabId)){
+    // Release the previous job of the runner tab before reusing it.
+    await serial(-3,async()=>{
+      const previous=(await chrome.storage.session.get('job-tab:'+tabId))['job-tab:'+tabId];
+      if(previous && previous!==next.jobId){const old=(await chrome.storage.session.get('job:'+previous))['job:'+previous];await expireJob(previous,old,tabId);}
+      await chrome.storage.session.set({['job-tab:'+tabId]:next.jobId});
+    });
+    await chrome.tabs.update(tabId,{url});
+  }else{
+    const created=await chrome.tabs.create({url,active:false});
+    tabId=created.id;
+    await chrome.storage.session.set({['job-tab:'+tabId]:next.jobId});
+  }
+  queue.runnerTabId=tabId;
+  await writeQueue(queue);
+}
+async function queueControl(message,sender){
+  return serial(-4,async()=>{
+    const queue=await readQueue();
+    if(message.type==='QUEUE_LIST')return {ok:true,queue};
+    if(message.type==='QUEUE_RESULT'){
+      const entry=queue.items.find(item=>item.jobId===message.jobId);
+      const page=entry && chrome.runtime.getURL(`${entry.kind==='file'?'file':'hls'}.html#${entry.jobId}`);
+      if(!entry || !sender.tab || sender.url!==page)return {ok:false,code:'SOURCE_JOB_EXPIRED'};
+      const status=['done','warning','failed','attention','running'].includes(message.status)?message.status:'failed';
+      entry.status=status;
+      entry.code=typeof message.code==='string'?message.code.slice(0,60):'';
+      entry.name=typeof message.name==='string'?message.name.slice(0,200):entry.name;
+      entry.downloadId=Number.isSafeInteger(message.downloadId)?message.downloadId:entry.downloadId;
+      if(status!=='running' && status!=='attention')entry.finished=Date.now();
+      await writeQueue(queue);
+      if(!['attention','running'].includes(status))await pumpQueue();
+      return {ok:true};
+    }
+    if(message.type==='QUEUE_CLEAR'){
+      // Remove finished entries and cancel waiting ones; a running save keeps going.
+      for(const entry of queue.items.filter(item=>item.status==='waiting')){
+        const job=(await chrome.storage.session.get('job:'+entry.jobId))['job:'+entry.jobId];
+        if(job)await serial(-3,()=>expireJob(entry.jobId,job,undefined));
+      }
+      queue.items=queue.items.filter(item=>['running','attention'].includes(item.status));
+      queue.paused=false;
+      await writeQueue(queue);
+      return {ok:true,queue};
+    }
+    if(message.type==='QUEUE_SKIP'){
+      const entry=queue.items.find(item=>item.id===message.id);
+      if(entry && ['attention','running'].includes(entry.status)){
+        entry.status='failed';entry.code='QUEUE_SKIPPED';entry.finished=Date.now();
+        await writeQueue(queue);await pumpQueue();
+      }
+      return {ok:true};
+    }
+    if(message.type==='QUEUE_CONSENT'){
+      await chrome.storage.local.set({'queue-consent':true});
+      return {ok:true};
+    }
+    return {ok:false};
+  });
+}
+chrome.tabs.onRemoved.addListener(tabId=>serial(-4,async()=>{
+  const queue=await readQueue();
+  if(queue.runnerTabId!==tabId)return;
+  queue.runnerTabId=null;
+  // Closing the runner stops the queue: the running item fails, the rest wait.
+  for(const entry of queue.items)if(['running','attention'].includes(entry.status)){entry.status='failed';entry.code='QUEUE_TAB_CLOSED';entry.finished=Date.now();}
+  queue.paused=queue.items.some(entry=>entry.status==='waiting');
+  await writeQueue(queue);
+}));
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   handle(message, sender).then(respond, error => respond({ok: false, error: error.message}));
@@ -535,7 +693,8 @@ async function reconcileJobs(){
   const mapped=Object.entries(all).find(([key,value])=>key.startsWith('job-tab:') && value===id);
   const owner=job.tabId ?? (mapped ? Number(mapped[0].slice(8)) : undefined);
   const tab=tabs.find(t=>owner ? t.id===owner && (!t.url || t.url===url) : t.url===url);
-  if((job.version && job.version!==version) || (!tab && (job.tabId || Date.now()-(job.created || 0)>120000))){await expireJob(id,job,job.tabId);continue;}
+  const waitingInQueue=job.queued && !job.tabId && Date.now()-(job.created || 0)<12*60*60*1000;
+  if((job.version && job.version!==version) || (!tab && !waitingInQueue && (job.tabId || Date.now()-(job.created || 0)>120000))){await expireJob(id,job,job.tabId);continue;}
   if(!tab)continue;
   job.tabId=tab.id;
   const present=(job.ruleIds || []).filter(id=>rules.some(r=>r.id===id));
@@ -559,7 +718,7 @@ const startup=serial(-3,reconcileJobs);
 chrome.tabs.onUpdated.addListener((tabId,change)=>{
  if(!change.url)return;
  serial(-3,async()=>{
-    await clearSourceBindings(tabId);
+    await clearSourceBindings(tabId,{url:change.url});
   const key='job-tab:'+tabId,id=(await chrome.storage.session.get(key))[key];if(!id)return;
   const job=(await chrome.storage.session.get('job:'+id))['job:'+id];
   if(job && change.url!==chrome.runtime.getURL((job.kind==='file'?'file':'hls')+'.html#'+id))await expireJob(id,job,tabId);

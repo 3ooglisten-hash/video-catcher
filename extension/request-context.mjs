@@ -53,6 +53,7 @@ export function downloadError(code) {
     FILE_BLOCKED:'브라우저 또는 보안 프로그램이 파일 저장을 차단했습니다.',
     FILE_VIRUS_INFECTED:'브라우저가 파일의 보안 문제를 감지했습니다.',
     FILE_SECURITY_CHECK_FAILED:'브라우저의 파일 보안 검사를 통과하지 못했습니다.',
+    DOWNLOAD_START_FAILED:'브라우저가 다운로드를 시작하지 못했습니다. 다시 시도해 주세요.',
     USER_CANCELED:'저장을 취소했습니다.',
     USER_SHUTDOWN:'브라우저가 종료되어 다운로드가 중단되었습니다.',
     SERVER_CONTENT_LENGTH_MISMATCH:'서버가 전달한 파일 크기가 예상과 다릅니다.'

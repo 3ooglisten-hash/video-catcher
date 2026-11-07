@@ -71,7 +71,8 @@ export async function checkedResponse(response,{signal,mode='file'}={}) {
       if(count<next.value.length)rest=next.value.subarray(count);
     }
     const head=prefix.subarray(0,length),kind=bodyKind(head);
-    if(mode==='file')validateFilePrefix(head,response.headers.get('content-type') || '');
+    if(mode==='none'){}
+    else if(mode==='file')validateFilePrefix(head,response.headers.get('content-type') || '');
     else if(!(mode==='hls-key' && ended && length===16) && ['html','json','empty'].includes(kind))throw Object.assign(responseError('HLS_HTML_RESPONSE','영상 대신 로그인·오류 문서가 반환되었습니다. 원본 페이지에서 재생 상태를 확인해 주세요.'),{bodyKind:kind});
     let sent=false;
     const body=new ReadableStream({async pull(controller){

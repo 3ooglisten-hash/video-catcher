@@ -15,7 +15,7 @@ export async function streamHls(playlist,{writable,signal,fetchImpl=fetch,onProg
 
 // Shared transport for ordinary media files and individual ZIP entries.
 // ZIP hooks run inside the same abort/commit transaction as the media bytes.
-export async function streamHlsPieces(pieces,{writable,signal,fetchImpl=fetch,onProgress=()=>{},onPieceStart=async()=>{},onPieceEnd=async()=>{}}={}) {
+export async function streamHlsPieces(pieces,{writable,signal,fetchImpl=fetch,onProgress=()=>{},onPieceStart=async()=>{},onPieceEnd=async()=>{},readPiece}={}) {
   if (!writable) throw hlsError('HLS_WRITER_REQUIRED','저장할 파일을 먼저 선택해 주세요.');
   const controller=new AbortController();
   const decrypt=createHlsDecryptor({signal:controller.signal,takeKey:fetchImpl.takePlayerKey,readKey:async (url,context)=>(await request(url,null,16,controller.signal,fetchImpl,'key',context)).bytes});
@@ -32,6 +32,17 @@ export async function streamHlsPieces(pieces,{writable,signal,fetchImpl=fetch,on
       controller.signal.throwIfAborted();
       if (!httpURL(piece.url)) throw hlsError('HLS_URL_INVALID','올바르지 않은 영상 주소입니다.');
       stage='file-write';await onPieceStart(piece,index);controller.signal.throwIfAborted();stage=fetchStage;
+      if(readPiece){
+        // Already downloaded, decrypted and validated into the resumable spool.
+        const bytes=await readPiece(piece);
+        controller.signal.throwIfAborted();
+        for(let offset=0;offset<bytes.length;offset+=1024*1024){
+          controller.signal.throwIfAborted();stage='file-write';
+          const part=bytes.subarray(offset,offset+1024*1024);await writable.write(part);total+=part.length;
+        }
+        stage='file-write';await onPieceEnd(piece,index);controller.signal.throwIfAborted();stage=fetchStage;
+        onProgress({completed:index+1,count:pieces.length,bytes:total});continue;
+      }
       if(piece.encryption){
         const result=await request(piece.url,piece.range,MAX_ENCRYPTED_SEGMENT_BYTES,controller.signal,fetchImpl,'encrypted');
         meta={httpStatus:result.httpStatus,responseType:result.responseType,encryptionMethod:'AES-128',keyFormat:'identity'};

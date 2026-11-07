@@ -1,0 +1,16 @@
+/* Local-only fonts: no runtime CDN requests. Licenses live in fonts/. */
+@font-face {
+  font-family: "Pretendard Variable";
+  src: url("../fonts/PretendardVariable.woff2") format("woff2-variations");
+  font-weight: 45 920;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Tossface";
+  src: url("../fonts/TossFaceFontWeb.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}

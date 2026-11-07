@@ -1,1 +1,4 @@
 node_modules/
+tests/e2e/media/
+tests/e2e/.extension-e2e/
+tests/e2e/suite-results.json
