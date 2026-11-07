@@ -21,8 +21,19 @@ export class PopupController {
     return createMediaCard(item, index, {
       onSave: media => this.send(media.kind === 'hls' ? 'OPEN_HLS' : 'DOWNLOAD', media.id),
       onQueue: item.kind === 'dash' ? undefined : media => this.queue.add(media),
+      onQuick: item.kind === 'dash' ? undefined : media => this.queue.add(media),
       onError: error => this.setStatus(error.message, true)
     });
+  }
+
+  // Only the recommended card is shown at first; the rest sit behind a toggle.
+  collapseOthers(count) {
+    const toggle = $('more-toggle');
+    const others = count - 1;
+    toggle.hidden = others < 1;
+    toggle.lastElementChild.textContent = this.expanded ? `다른 항목 ${others}개 접기` : `다른 형식·주소 ${others}개 더 보기`;
+    toggle.setAttribute('aria-expanded', String(!!this.expanded));
+    [...$('list').children].forEach((card, index) => { card.hidden = index > 0 && !this.expanded; });
   }
 
   setStatus(text, error = false) {
@@ -47,8 +58,8 @@ export class PopupController {
 
     const items = sortMedia(state.items);
     this.list.render(items);
+    this.collapseOthers(items.length);
     setHidden($('empty'), items.length > 0);
-    setHidden($('copy-note'), !items.length);
 
     const flags = pageFlags(this.tab, state);
     setHidden($('notice'), !flags.encrypted || !items.length);
@@ -111,6 +122,10 @@ export class PopupController {
     $('refresh').addEventListener('click', () => this.refresh().catch(error => this.setStatus(error.message, true)));
     $('help').addEventListener('click', () => chrome.tabs.create({url: chrome.runtime.getURL('help.html')}));
     $('detection-diagnostic').addEventListener('click', () => this.copyDiagnostic());
+    $('more-toggle').addEventListener('click', () => {
+      this.expanded = !this.expanded;
+      this.collapseOthers($('list').children.length);
+    });
     $('recent-page')?.addEventListener('click', () => chrome.tabs.create({url: chrome.runtime.getURL('recent.html')}));
     this.queue.bind();
   }
@@ -118,7 +133,7 @@ export class PopupController {
   async init() {
     try {
       [this.tab] = await chrome.tabs.query({active: true, currentWindow: true});
-      $('page-title').textContent = this.tab?.title || '현재 탭';
+      $('page-title').textContent = this.tab?.title || '이 페이지';
       $('page-title').title = $('page-title').textContent;
       await this.refresh();
     } catch (error) {

@@ -26,6 +26,7 @@ import {storageRoom} from '../save-flow.mjs';
 import {loadSettings, saveSettings} from '../settings.mjs';
 import {formatBytes} from '../media.mjs';
 import {bindCompletionNotice} from '../ui/completion-notice.mjs';
+import {bindSaveActions} from '../ui/save-actions.mjs';
 import {bindPrivacy, updatePrivacyButton} from './hls-privacy.mjs';
 import {loadHlsJob} from './hls-job.mjs';
 
@@ -325,6 +326,7 @@ export class HlsPage {
     $('audio-track')?.addEventListener('change', () => this.choose());
     $('resave')?.addEventListener('click', () => retryDelivery(this));
     $('subtitle-save')?.addEventListener('click', () => saveHlsSubtitles(this));
+    this.saveSubtitles = () => saveHlsSubtitles(this);
     for (const id of ['range-start', 'range-end']) $(id)?.addEventListener('input', () => this.updateRangeNote());
     $('ask-location')?.addEventListener('change', async () => {
       this.settings = await saveSettings({askLocation: $('ask-location').checked});
@@ -339,6 +341,7 @@ export class HlsPage {
       this.status(removed ? '보관한 구간을 지웠습니다. 다음 저장은 처음부터 받습니다.' : '다른 탭이 이 영상을 받고 있어 지우지 못했습니다.', !removed, removed ? 'ready' : 'error');
     });
     bindCompletionNotice();
+    bindSaveActions(this);
     $('retry').addEventListener('click', () => {
       if (this.failure.errorCode === 'HLS_PLAYER_KEY_NOT_READY' &&
           this.failure.stage === 'key-fetch' &&

@@ -409,6 +409,16 @@ async function handle(message, sender) {
         if(job && sender.url!==chrome.runtime.getURL((job.kind==='file'?'file':'hls')+'.html#'+id))await expireJob(id,job,sender.tab.id);}
       return {ok:true};});
   }
+  if(message.type==='FOCUS_SOURCE'){
+    const job=(await chrome.storage.session.get('job:'+message.jobId))['job:'+message.jobId];
+    const page=job && chrome.runtime.getURL(`${job.kind==='file'?'file':'hls'}.html#${message.jobId}`);
+    if(!job || !sender.tab || sender.url!==page || !Number.isInteger(job.sourceTabId))return {ok:false,code:'SOURCE_TAB_UNKNOWN'};
+    try{
+      const tab=await chrome.tabs.update(job.sourceTabId,{active:true});
+      await chrome.windows.update(tab.windowId,{focused:true}).catch(()=>{});
+      return {ok:true};
+    }catch{return {ok:false,code:'SOURCE_TAB_CLOSED'};}
+  }
   if(['REDIRECT_TARGET','FOLLOW_REDIRECT'].includes(message.type)){
     return serial(-3,async()=>{
       const jobKey='job:'+message.jobId,job=(await chrome.storage.session.get(jobKey))[jobKey];
@@ -741,7 +751,7 @@ async function queueControl(message,sender){
       return {ok:true};
     }
     if(message.type==='QUEUE_CONSENT'){
-      await chrome.storage.local.set({'queue-consent':true});
+      await chrome.storage.local.set({'queue-consent':true,'network-consent':true});
       return {ok:true};
     }
     return {ok:false};

@@ -359,6 +359,7 @@ export async function startHlsTransfer(page, saveOverride = '', original = false
       $('diagnostic-text').textContent = buildReport(page);
     }
     await reportQueue(page, needsCheck ? 'warning' : 'done', {name: savedFilename, downloadId});
+    if (!queued && $('subtitle-with-video')?.checked && !$('subtitle-field').hidden) void page.saveSubtitles?.();
   } catch (error) {
     if (writable) await writable.abort().catch(() => {});
     if (delivering && deliverable && !signal.aborted) {
