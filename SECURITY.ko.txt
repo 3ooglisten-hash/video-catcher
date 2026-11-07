@@ -1,3 +1,29 @@
+영상 담기 · Video Catcher 1.22.0 — 보안·개인정보 검토 보완
+1.22.0 증분 검토: 2026-11-07 (기준 검토 1.20.0, 1.20.1–1.20.8 증분 아래 유지)
+
+1.22.0 변경
+- 권한·CSP·content scripts는 변경하지 않았습니다. minimum_chrome_version을 120에서 142로 올렸습니다. 직접 요청에 필수인
+  Request.targetAddressSpace('public')가 Chrome 138부터 Local Network Access 플래그 아래로 옮겨졌고 142에서 정식 배포되어,
+  더 낮은 버전에서는 공개 주소 공간 검사를 사용할 수 없어 직접 요청이 중단되었습니다.
+- 이어받기 보관: 받은 HLS 구간(복호화된 평문, 키는 저장하지 않음)과 일반 파일 조각을 확장 전용 OPFS(vc-spool/<해시>)에 둡니다.
+  폴더 이름은 경로(쿼리 제외)·순번·길이로 만든 SHA-256 일부이며 URL·토큰을 담지 않습니다. 매니페스트에는 조각 이름·크기와
+  일반 파일의 전체 크기·ETag/Last-Modified·MIME만 둡니다. 완료·[받은 구간 지우기]·[임시 보관 모두 지우기]·3일 미사용 시 삭제합니다.
+  다시 열 때 보관한 비암호화 구간 하나를 서버에서 다시 받아 바이트를 비교하고, 다르면 모두 지웁니다.
+  같은 영상은 Web Lock으로 한 탭만 사용합니다. 보관 데이터는 디스크에 남는 원본 영상 일부이므로 공용 PC에서는 지우기를 권장합니다.
+- 1.20.8의 문서 연결 판정을 이식했습니다. player-key는 documentId 대상 삽입과 전후 documentId·pendingUrl 확인만 사용하고
+  URL 문자열을 비교하거나 MAIN 함수에 전달하지 않습니다. background는 원본 탭 URL 변경 시 상위 문서 documentId가 같으면
+  (SPA·해시) 작업 연결과 요청 헤더 규칙을 유지하고, 다르면 기존처럼 지웁니다.
+- 대기열: 팝업에서 1회 네트워크 안내 동의(chrome.storage.local `queue-consent`) 후 HTTPS 항목만 받습니다. 대기 중 원본 탭이 실제로
+  이동하면 원본 문서 연결은 지우되, 대기 작업의 관찰된 요청 헤더(Referer/Origin)는 해당 작업이 끝날 때까지 유지합니다.
+  새 출처 허용·HTTP 허용은 자동으로 하지 않으며 사용자 확인이 필요하면 멈춥니다. 키 캐시 사전 점검은 대기열에서 생략합니다.
+- 원본 페이지 전송은 메시지당 최대 1 MiB(기존 32 KB)로 묶습니다. 요청 정책·리다이렉트 차단·쿠키 범위는 동일합니다.
+  Range 이어받기 요청에는 Range 헤더만 추가하며 응답의 Content-Range·전체 크기·ETag/Last-Modified가 일치할 때만 이어 씁니다.
+- 자막: WebVTT를 텍스트로만 처리해 SRT로 저장합니다. 태그는 제거하며 실행하지 않습니다.
+- 설정(chrome.storage.local `vc-settings`)에는 위치 묻기 여부만 둡니다. 업데이트 안내 플래그는 1.21 이전에서 업데이트한 경우에만 기록합니다.
+- 팝업 [위치 확인]은 파일 저장 대화상자 대신 recent.html에서 읽기 전용 폴더 대화상자(showDirectoryPicker mode:'read')를 엽니다.
+- 진단 허용 목록에 새 오류 코드(SPOOL_*, RESUME_REJECTED, INCOMPLETE_BODY, HLS_RANGE_EMPTY, HLS_AUDIO_NOT_READY, HLS_SUBTITLE_*, QUEUE_*)를 추가했습니다.
+
+이전 기록 (1.20.8 이하)
 영상 담기 · Video Catcher 1.20.8 — 보안·개인정보 검토 보완
 기준 검토: 1.20.0 (2026-10-16) · 1.20.1–1.20.8 증분 코드 검토: 2026-10-16
 

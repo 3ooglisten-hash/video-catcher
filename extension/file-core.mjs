@@ -13,7 +13,8 @@ export function explainTransfer(error) {
   if(error.name==='QuotaExceededError')return '저장 공간이 부족합니다. 다른 저장 위치를 선택해 주세요. (FILE_NO_SPACE)';
   if(['file-write','file-commit'].includes(error.stage))return '파일을 기록하거나 확정하지 못했습니다. 저장 공간과 폴더 권한을 확인해 주세요. (FILE_WRITE_FAILED)';
   if (error instanceof TypeError) return '영상 서버에 연결하지 못했습니다. 페이지를 새로고침하고 다시 재생해 주세요. (NETWORK_FETCH_FAILED)';
-  return `${error.message || '저장에 실패했습니다.'}${error.code ? ` (${error.code})` : ''}`;
+  const message = error.message || '저장에 실패했습니다.';
+  return `${message}${error.code && !message.includes(`(${error.code})`) ? ` (${error.code})` : ''}`;
 }
 
 // Writable.close commits the file only after a complete and validated response.

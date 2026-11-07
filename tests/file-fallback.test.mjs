@@ -74,8 +74,10 @@ test('original-page transfer keeps its inactivity timeout, origin policy and can
     const begin=()=>pageTransfer('begin','job','transfer',...args),pull=()=>pageTransfer('pull','job','transfer',...args);
     assert.equal((await begin()).code,'PAGE_STARTED');
     const parts=[];
-    for(let i=0;i<4;i++){advance(30000);const chunk=await pull();assert.equal(chunk.code,'PAGE_CHUNK');parts.push(Buffer.from(chunk.data,'base64'));}
-    advance(30000);assert.equal((await pull()).code,'PAGE_DONE');
+    // 1.22: buffered network reads are coalesced into messages of at most 1 MiB.
+    let done=false;
+    for(let i=0;i<8&&!done;i++){advance(30000);const chunk=await pull();if(chunk.code==='PAGE_DONE'){done=true;break;}assert.equal(chunk.code,'PAGE_CHUNK');const bytes=Buffer.from(chunk.data,'base64');assert.ok(bytes.length<=1048576);parts.push(bytes);}
+    assert.ok(done,'the stream ends with PAGE_DONE');assert.ok(parts.length<=4,'reads are coalesced');
     assert.deepEqual(Buffer.concat(parts),Buffer.from(data));assert.equal(globalThis.__videoCatcherPageTransfers.size,0);assert.equal(timers.size,0);
     await begin();advance(46000);assert.equal((await pull()).code,'PAGE_CHUNK');
     advance(300001);assert.equal((await pull()).code,'PAGE_STREAM_EXPIRED');

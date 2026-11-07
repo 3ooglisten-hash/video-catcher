@@ -22,7 +22,7 @@ export function archivePlan(playlist){
   for(let j=0;j<playlist.trailingDiscontinuities;j++)lines.push('#EXT-X-DISCONTINUITY');
   lines.push('#EXT-X-ENDLIST');return {pieces,playlist:encode(lines.join('\n')+'\n')};
 }
-export async function streamHlsArchive(playlist,{writable,signal,fetchImpl=fetch,onProgress=()=>{}}={}){
+export async function streamHlsArchive(playlist,{writable,signal,fetchImpl=fetch,onProgress=()=>{},readPiece,pieces:planned}={}){
   const zip=new ZipWriter(writable,{signal});
   const abortPreamble=()=>{void zip.abort().catch(()=>{});};
   try{
@@ -30,7 +30,7 @@ export async function streamHlsArchive(playlist,{writable,signal,fetchImpl=fetch
     signal?.addEventListener('abort',abortPreamble,{once:true});
     try{await zip.add('README.txt',readme);await zip.add('playlist.m3u8',plan.playlist);}
     finally{signal?.removeEventListener('abort',abortPreamble);}
-    const result=await streamHlsPieces(plan.pieces,{writable:zip,signal,fetchImpl,onProgress,onPieceStart:piece=>zip.start(piece.name),onPieceEnd:()=>zip.end()});
+    const result=await streamHlsPieces(planned || plan.pieces,{writable:zip,signal,fetchImpl,onProgress,readPiece,onPieceStart:piece=>zip.start(piece.name),onPieceEnd:()=>zip.end()});
     return {...result,archiveBytes:Number(zip.position),entryCount:zip.entries.length};
   }catch(error){await zip.abort().catch(()=>{});throw normalizeHlsError(error,{...(error.stage?{}:{stage:'file-write'})});}
 }

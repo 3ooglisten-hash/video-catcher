@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>최근 저장 · 영상 담기</title><link rel="stylesheet" href="styles.css"></head>
+<body><div class="full-page"><vc-app-header help="link"></vc-app-header>
+<main class="workspace">
+ <section class="video-summary" aria-labelledby="recent-title"><span class="overline">최근 저장</span><h2 id="recent-title">저장한 파일과 임시 보관</h2><p class="small-note">기록과 임시 보관은 이 브라우저에만 있습니다. 절대 경로는 기록하지 않습니다.</p></section>
+ <section class="task-panel" aria-labelledby="recent-list-title"><h4 id="recent-list-title">최근 저장한 파일</h4>
+  <div id="recent-saves"><ul id="recent-list" class="recent-list"></ul></div>
+  <p id="recent-empty" class="small-note" hidden>최근 저장 기록이 없습니다.</p>
+  <p class="small-note">브라우저 다운로드로 저장한 파일은 [폴더 열기]로 실제 위치를 엽니다. 직접 저장한 파일은 [위치 확인]이 저장 폴더를 폴더 대화상자로 보여 줍니다. 대화상자는 폴더를 보기만 하며 파일을 만들지 않습니다.</p>
+  <div class="panel-actions"><button id="recent-clear" class="text-button" type="button"><span class="ui-icon" data-icon="stop" aria-hidden="true"></span><span>저장 기록 지우기</span></button></div>
+ </section>
+ <section class="task-panel" aria-labelledby="spool-title"><h4 id="spool-title">이어받기 임시 보관</h4>
+  <p id="spool-summary" class="panel-body" role="status">확인 중…</p>
+  <p class="small-note">끝나지 않은 저장의 받은 구간입니다. 같은 영상을 다시 저장하면 이어서 받습니다. 3일 동안 사용하지 않으면 자동으로 지웁니다.</p>
+  <div class="panel-actions"><button id="spool-clear" class="text-button" type="button"><span class="ui-icon" data-icon="stop" aria-hidden="true"></span><span>임시 보관 모두 지우기</span></button></div>
+ </section>
+</main></div><script type="module" src="recent.js"></script></body></html>

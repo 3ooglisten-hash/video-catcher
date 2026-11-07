@@ -90,7 +90,7 @@ export async function pageTransfer(action, jobId, transferId, url, range, rootUR
       entry.reader = response.body?.getReader();
       arm(entry,true);
       return {code:'PAGE_STARTED', status:response.status, url:response.url || url,
-        headers:['content-type','content-length','content-range','content-encoding','retry-after'].flatMap(name => {
+        headers:['content-type','content-length','content-range','content-encoding','retry-after','etag','last-modified','accept-ranges'].flatMap(name => {
           const value = response.headers.get(name); return value === null ? [] : [[name,value]];
         })};
     }
@@ -99,20 +99,32 @@ export async function pageTransfer(action, jobId, transferId, url, range, rootUR
     entry.controller.signal.throwIfAborted();
     if(entry.reading)return {code:'PAGE_BUSY'};
     arm(entry);
-    if (!entry.pending || entry.offset >= entry.pending.length) {
-      entry.reading=true;
-      const result = entry.reader ? await entry.reader.read() : {done:true};
-      entry.reading=false;entry.controller.signal.throwIfAborted();
-      if (result.done) { clearTimeout(entry.timer); entry.reader?.releaseLock(); transfers.delete(key); return {code:'PAGE_DONE'}; }
-      entry.pending = result.value; entry.offset = 0;
-    }
-    // Small IPC messages avoid copying an entire video segment in one message.
-    const bytes = entry.pending.subarray(entry.offset,entry.offset + 32768);
-    entry.offset += bytes.length;
+    // Gather up to 1 MiB per round trip (about 1.4 MB base64), well below the
+    // messaging limit, instead of one tiny network chunk per hop.
+    const LIMIT=1048576,parts=[];let size=0;
+    entry.reading=true;
+    try{
+      while(size<LIMIT){
+        if(!entry.pending || entry.offset>=entry.pending.length){
+          if(entry.ended)break;
+          const result = entry.reader ? await entry.reader.read() : {done:true};
+          entry.controller.signal.throwIfAborted();
+          if(result.done){entry.ended=true;break;}
+          entry.pending=result.value;entry.offset=0;arm(entry);
+        }
+        const piece=entry.pending.subarray(entry.offset,entry.offset+(LIMIT-size));
+        entry.offset+=piece.length;size+=piece.length;parts.push(piece);
+      }
+    }finally{entry.reading=false;}
+    if(!size){clearTimeout(entry.timer);entry.reader?.releaseLock();transfers.delete(key);return {code:'PAGE_DONE'};}
+    const bytes=parts.length===1?parts[0]:new Uint8Array(size);
+    if(parts.length>1){let at=0;for(const piece of parts){bytes.set(piece,at);at+=piece.length;}}
     // Timeout measures inactivity, not total duration. Ordinary files can take
     // minutes or hours while data continues to arrive and be written to disk.
     arm(entry,true);
-    return {code:'PAGE_CHUNK', data:btoa(String.fromCharCode(...bytes))};
+    let binary='';
+    for(let at=0;at<bytes.length;at+=32768)binary+=String.fromCharCode.apply(null,bytes.subarray(at,at+32768));
+    return {code:'PAGE_CHUNK', data:btoa(binary)};
   } catch (error) {
     const entry = transfers.get(key); if (entry) dispose(entry);
     return {code:error.name === 'ConsumerExpiredError' ? 'PAGE_STREAM_EXPIRED' : error.name === 'TimeoutError' ? 'PAGE_TIMEOUT' : error.name === 'AbortError' ? 'PAGE_CANCELED' : 'PAGE_FETCH_FAILED'};
