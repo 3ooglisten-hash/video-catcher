@@ -15,6 +15,7 @@ import {storageRoom} from '../save-flow.mjs';
 import {loadSettings, saveSettings} from '../settings.mjs';
 import {formatBytes} from '../media.mjs';
 import {bindCompletionNotice} from '../ui/completion-notice.mjs';
+import {bindSaveActions} from '../ui/save-actions.mjs';
 import {copyFileDiagnostic} from './file-diagnostics.mjs';
 import {bindPrivacy, updatePrivacyButton} from './file-privacy.mjs';
 
@@ -176,6 +177,7 @@ export class FilePage {
       this.status(removed ? '보관한 부분을 지웠습니다. 다음 저장은 처음부터 받습니다.' : '다른 탭이 이 파일을 받고 있어 지우지 못했습니다.', !removed, removed ? 'ready' : 'error');
     });
     bindCompletionNotice();
+    bindSaveActions(this);
     bindPrivacy(this);
 
     window.addEventListener('pagehide', () => {

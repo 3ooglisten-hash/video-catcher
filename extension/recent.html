@@ -9,6 +9,11 @@
   <p class="small-note">브라우저 다운로드로 저장한 파일은 [폴더 열기]로 실제 위치를 엽니다. 직접 저장한 파일은 [위치 확인]이 저장 폴더를 폴더 대화상자로 보여 줍니다. 대화상자는 폴더를 보기만 하며 파일을 만들지 않습니다.</p>
   <div class="panel-actions"><button id="recent-clear" class="text-button" type="button"><span class="ui-icon" data-icon="stop" aria-hidden="true"></span><span>저장 기록 지우기</span></button></div>
  </section>
+ <section class="task-panel" aria-labelledby="consent-title"><h4 id="consent-title">네트워크 안내</h4>
+  <p id="consent-summary" class="panel-body" role="status"></p>
+  <p class="small-note">처음 저장할 때 확인한 안내(영상 서버에 직접 연결, IP 비공개 아님, 쿠키 미전송)를 기억해 다음부터 묻지 않습니다. 초기화하면 다음 저장 때 다시 보여 줍니다. HTTP 허용은 기억하지 않고 매번 묻습니다.</p>
+  <div class="panel-actions"><button id="consent-reset" class="text-button" type="button"><span class="ui-icon" data-icon="refresh" aria-hidden="true"></span><span>안내 다시 보기로 초기화</span></button></div>
+ </section>
  <section class="task-panel" aria-labelledby="spool-title"><h4 id="spool-title">이어받기 임시 보관</h4>
   <p id="spool-summary" class="panel-body" role="status">확인 중…</p>
   <p class="small-note">끝나지 않은 저장의 받은 구간입니다. 같은 영상을 다시 저장하면 이어서 받습니다. 3일 동안 사용하지 않으면 자동으로 지웁니다.</p>

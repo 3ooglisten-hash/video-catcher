@@ -41,3 +41,12 @@ export function versionLess(a, b) {
   }
   return false;
 }
+
+// One-time network notice ("저장 전에 한 번 확인"). HTTP is still approved per job.
+export const NETWORK_CONSENT = 'network-consent';
+export async function hasNetworkConsent() {
+  try { return (await chrome.storage.local.get(NETWORK_CONSENT))[NETWORK_CONSENT] === true; } catch { return false; }
+}
+export async function setNetworkConsent(value) {
+  try { if (value) await chrome.storage.local.set({[NETWORK_CONSENT]: true}); else await chrome.storage.local.remove(NETWORK_CONSENT); } catch {}
+}
