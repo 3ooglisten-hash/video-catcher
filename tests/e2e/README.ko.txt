@@ -10,3 +10,8 @@
 
 결과는 tests/e2e/suite-results.json 에 저장됩니다. 비 UTF-8 로캘에서는 Chromium이 한글 다운로드 이름을 거부하므로
 suite.cjs가 LANG=C.UTF-8 로 브라우저를 실행합니다.
+
+다운로드 이름 시험(1.22.1):
+  LANG=C.UTF-8 node tests/e2e/download-names.mjs
+다른 확장이 downloads.onDeterminingFilename을 쓰면 Chrome이 확장이 준 이름을 무시하고 blob UUID로 저장하는 문제를
+fixtures/name-override-extension 으로 재현해 확인합니다. Playwright는 다운로드를 가로채 이름을 바꾸므로 원시 CDP로 실행합니다.
