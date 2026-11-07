@@ -58,6 +58,7 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
   page.pageRetryAvailable = false;
   $('page-retry').hidden = true;
   $('page-retry-note').hidden = true;
+  if ($('redirect-approval')) $('redirect-approval').hidden = true;
   page.controller = new AbortController();
   const signal = page.controller.signal;
   page.buttons();
@@ -233,6 +234,9 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
 
   if (['SOURCE_NOT_FOUND', 'SOURCE_FRAME_GONE', 'SOURCE_AMBIGUOUS'].includes(page.errorCode)) {
     await page.refreshSources();
+  }
+  if (page.errorCode === 'REQUEST_REDIRECT_BLOCKED' && !usePage) {
+    await page.offerRedirect(saveOverride);
   }
 }
 

@@ -15,6 +15,7 @@
  <p id="status" class="status">재생 요청 정보를 확인하고 있습니다.</p><p id="recovery-hint" class="recovery-hint" hidden></p>
  <progress id="progress" value="0" max="100" aria-label="영상 다운로드 진행률" hidden></progress>
  <div class="spool-row"><p id="spool-note" class="small-note spool-note" hidden></p><button id="discard-spool" class="text-button" type="button" hidden><span class="ui-icon" data-icon="stop" aria-hidden="true"></span><span>받은 부분 지우기</span></button></div>
+ <section id="redirect-approval" class="task-panel" data-tone="info" aria-labelledby="redirect-title" hidden><div class="panel-head"><span class="ui-icon" data-icon="link" aria-hidden="true"></span><h4 id="redirect-title">영상 서버가 다른 주소로 이동을 요청했습니다</h4></div><p class="panel-body">이동할 서버: <strong id="redirect-host"></strong></p><p class="small-note">계속하면 이 서버가 접속 IP와 요청 주소를 볼 수 있습니다. 확장은 이동할 주소가 HTTPS 공개 주소인지 확인한 뒤에만 요청합니다. 원본 페이지에서 재생할 때와 다른 곳(로그인 화면 등)으로 보내는 경우일 수 있으니 서버 이름을 확인해 주세요.</p><div class="panel-actions"><button id="redirect-follow" class="primary" type="button">이 서버에서 계속 받기</button></div></section>
  <div id="completed-file" class="completed-file" hidden>
  <span class="ui-icon completed-icon" data-icon="party" aria-hidden="true"></span>
  <div class="completed-copy"><strong id="completed-name"></strong><p id="completed-method"></p><p id="folder-notice" class="folder-notice" hidden><span>이제부터 [폴더 열기]가 실제로 저장한 폴더를 정확히 엽니다. 브라우저 다운로드로 저장하기 때문입니다.</span><button id="folder-notice-close" class="text-button" type="button">확인</button></p><vc-saved-folder id="saved-folder"></vc-saved-folder></div>

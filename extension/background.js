@@ -118,7 +118,10 @@ function merge(state, candidate, frameId, sourceDocument) {
   }
   item.kind = kind;
   if (candidate.requestContext) item.requestContext = candidate.requestContext;
-  if (candidate.redirectTo && classify(candidate.redirectTo) === 'hls') item.redirectTo = candidate.redirectTo;
+  // The page's own request followed these redirects, so the final address is
+  // observed, not guessed. HLS needs a playlist target; a file keeps whatever
+  // the player finally loaded (CDN URLs often have no file extension).
+  if (candidate.redirectTo && (classify(candidate.redirectTo) === 'hls' || kind === 'file')) item.redirectTo = candidate.redirectTo;
   if (candidate.redirectFrom) item.redirectFrom = candidate.redirectFrom;
   const sameDocument=sourceDocument?.documentId && sourceDocument.documentId===item.sourceDocument?.documentId;
   if (sourceDocument && (!item.sourceDocument || sameDocument || (candidate.source==='player' && (candidate.playing || !item.playing)) || (candidate.requestContext && !item.playing))) {
@@ -177,7 +180,20 @@ chrome.webRequest.onBeforeRedirect.addListener(details => {
   redirects.set(redirectKey(details.tabId,from), {tabId:details.tabId,to,created:Date.now()});
   trimRecentContexts();
   const final = finalRedirect(details.tabId,from);
-  if (!final || classify(final) !== 'hls') return;
+  if (!final) return;
+  if (classify(final) !== 'hls') {
+    // Ordinary media file: point already detected sources at the final address.
+    serial(details.tabId, async () => {
+      const state = await getState(details.tabId);
+      let changed = false;
+      for (const item of state.items) {
+        if (item.kind !== 'file' || item.url === final || finalRedirect(details.tabId,item.url) !== final) continue;
+        item.redirectTo = final; changed = true;
+      }
+      if (changed) await persist(details.tabId,state);
+    });
+    return;
+  }
   serial(details.tabId, async () => {
     const state = await getState(details.tabId);
     let source = null;
@@ -195,6 +211,22 @@ chrome.webRequest.onBeforeRedirect.addListener(details => {
     await persist(details.tabId,state);
   });
 }, {urls:['http://*/*','https://*/*'], types:['media','xmlhttprequest','other']});
+
+// A save tab's own request answered with a redirect. Requests use
+// redirect:'manual', so the browser does not follow it; remember the target
+// (per save tab and source URL) so the save page can validate it and, with
+// approval for a new server, continue from there.
+const ownRedirects = new Map();
+chrome.webRequest.onHeadersReceived.addListener(details => {
+  if (details.tabId < 0 || details.initiator !== chrome.runtime.getURL('').slice(0, -1) || details.statusCode < 300 || details.statusCode > 399) return;
+  const location = (details.responseHeaders || []).find(h => h.name.toLowerCase() === 'location')?.value;
+  const from = httpURL(details.url), to = location ? httpURL(location, details.url) : null;
+  if (!from || !to || from === to) return;
+  const now = Date.now();
+  for (const [key, value] of ownRedirects) if (now - value.created > 10 * 60 * 1000) ownRedirects.delete(key);
+  while (ownRedirects.size > 100) ownRedirects.delete(ownRedirects.keys().next().value);
+  ownRedirects.set(`${details.tabId}|${from}`, {to, status: details.statusCode, created: now});
+}, {urls: ['http://*/*', 'https://*/*']}, ['responseHeaders']);
 
 chrome.webRequest.onHeadersReceived.addListener(details => {
   if (details.tabId < 0 || details.initiator === chrome.runtime.getURL('').slice(0, -1) || details.method !== 'GET' || ![200, 206].includes(details.statusCode)) return;
@@ -377,7 +409,31 @@ async function handle(message, sender) {
         if(job && sender.url!==chrome.runtime.getURL((job.kind==='file'?'file':'hls')+'.html#'+id))await expireJob(id,job,sender.tab.id);}
       return {ok:true};});
   }
-  if(['SETUP_JOB','PAGE_TRANSFER','READ_PLAYER_KEY','CHECK_PLAYER_KEYS','CANCEL_PLAYER_KEY','FIND_FILE_SOURCES','SELECT_FILE_SOURCE','APPROVE_TARGET_ORIGINS','ENABLE_HTTP_FOR_JOB','ACKNOWLEDGE_NETWORK'].includes(message.type) && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.jobId || ''))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
+  if(['REDIRECT_TARGET','FOLLOW_REDIRECT'].includes(message.type)){
+    return serial(-3,async()=>{
+      const jobKey='job:'+message.jobId,job=(await chrome.storage.session.get(jobKey))[jobKey];
+      if(!job || job.kind!=='file' || !sender.tab || job.tabId!==sender.tab.id || !job.networkAcknowledged || job.saveDocumentId!==sender.documentId ||
+         sender.url!==chrome.runtime.getURL('file.html#'+message.jobId))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
+      const seen=ownRedirects.get(`${sender.tab.id}|${job.url}`);
+      if(!seen)return {ok:false,code:'REDIRECT_TARGET_UNKNOWN'};
+      const target=httpURL(seen.to);
+      if((job.redirectHops || 0)>=5)return {ok:false,code:'REDIRECT_LIMIT'};
+      const parsed=new URL(target),sameOrigin=parsed.origin===new URL(job.url).origin;
+      try{assertRequestTarget(target,{allowHttp:!!job.httpAllowed,allowedOrigins:[parsed.origin]});}
+      catch(error){return {ok:false,code:error.code || 'REQUEST_POLICY_BLOCKED'};}
+      if(message.type==='REDIRECT_TARGET')return {ok:true,host:parsed.host,sameOrigin,approved:sameOrigin || (job.allowedOrigins || []).includes(parsed.origin)};
+      // FOLLOW_REDIRECT: the page shows the destination host and asks first
+      // unless it is the same server. Rebind the job and its header rule.
+      if(!sameOrigin && message.approved!==true && !(job.allowedOrigins || []).includes(parsed.origin))return {ok:false,code:'REQUEST_ORIGIN_NOT_APPROVED'};
+      ownRedirects.delete(`${sender.tab.id}|${job.url}`);
+      const next={...job,url:target,redirectHops:(job.redirectHops || 0)+1,allowedOrigins:[...new Set([...(job.allowedOrigins || []),parsed.origin])].slice(0,33)};
+      try{await removeRules(job.ruleIds);}catch{}
+      next.ruleIds=await addContextRule(next,sender.tab.id);
+      await chrome.storage.session.set({[jobKey]:next});
+      return {ok:true,job:next};
+    });
+  }
+  if(['REDIRECT_TARGET','FOLLOW_REDIRECT','SETUP_JOB','PAGE_TRANSFER','READ_PLAYER_KEY','CHECK_PLAYER_KEYS','CANCEL_PLAYER_KEY','FIND_FILE_SOURCES','SELECT_FILE_SOURCE','APPROVE_TARGET_ORIGINS','ENABLE_HTTP_FOR_JOB','ACKNOWLEDGE_NETWORK'].includes(message.type) && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.jobId || ''))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
   if (['FIND_FILE_SOURCES','SELECT_FILE_SOURCE'].includes(message.type)) {
     return serial(-3,async()=>{
       const jobKey=`job:${message.jobId}`;
@@ -563,8 +619,8 @@ async function handle(message, sender) {
     return serial(-4,async()=>{
       const queue=await readQueue();
       if (queue.items.filter(entry=>['waiting','running'].includes(entry.status)).length>=30) throw new Error('대기열에는 최대 30개까지 넣을 수 있습니다.');
-      const redirected = item.kind==='hls' ? httpURL(item.redirectTo) : null;
-      const targetURL = redirected && classify(redirected) === 'hls' ? redirected : item.url;
+      const redirected = httpURL(item.redirectTo);
+      const targetURL = redirected && (item.kind === 'file' || classify(redirected) === 'hls') ? redirected : item.url;
       if (queue.items.some(entry=>entry.url===targetURL && ['waiting','running'].includes(entry.status))) throw new Error('이미 대기열에 있는 영상입니다.');
       const job=await createJob(state,item,tabId,{queued:true});
       queue.items.push({id:crypto.randomUUID(),jobId:job.jobId,kind:item.kind,title:job.title.slice(0,120),url:targetURL,status:'waiting',added:Date.now()});
@@ -585,8 +641,8 @@ async function handle(message, sender) {
 async function createJob(state,item,tabId,{queued=false}={}){
   {
     const tab = await chrome.tabs.get(tabId);
-    const redirected = item.kind === 'hls' ? httpURL(item.redirectTo) : null;
-    const targetURL = redirected && classify(redirected) === 'hls' ? redirected : item.url;
+    const redirected = httpURL(item.redirectTo);
+    const targetURL = redirected && (item.kind === 'file' || classify(redirected) === 'hls') ? redirected : item.url;
     let sourcePageDocumentId;
     // Refresh the main page title at the user's save click, including SPA pages.
     try {
