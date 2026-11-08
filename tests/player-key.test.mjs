@@ -141,13 +141,25 @@ test('key-cache recovery polls only the bound memory reader and succeeds when th
   assert.equal(new Set(messages.map(message=>message.requestId)).size,3);
  }finally{globalThis.chrome=prior;}
 });
-test('cache polling stops at its deadline; segment mismatch may resolve but DRM never waits',async()=>{
+test('cache polling stops at its deadline; segment mismatch may resolve but DRM never waits',async t=>{
  const prior=globalThis.chrome,waitStates=[];let reads=0;
  globalThis.chrome={runtime:{sendMessage:async()=>{reads++;return {ok:false,code:'HLS_PLAYER_KEY_NOT_READY',sourceDiagnostics:{playerKeyCheck:'key-not-cached',sourcePlayingCount:0}};}}};
  try{
+  // Drive the deadline explicitly; a busy CI runner may otherwise oversleep
+  // the entire 320 ms budget before the second poll.
+  let clockMs=0;
+  const clock=t.mock.method(globalThis.performance,'now',()=>clockMs);
+  t.mock.timers.enable({apis:['setTimeout']});
   const read=createPlayerKeyRequest('bound-job',{cacheWaitMs:320,pollIntervalMs:100,onWait:value=>waitStates.push(value.state)});
-  await assert.rejects(read(url),error=>error.code==='HLS_PLAYER_KEY_NOT_READY'&&/최대 1초 동안 확인하지 못했습니다/.test(error.safeMessage));
-  assert.ok(reads>=2&&reads<=4);assert.deepEqual(waitStates,['waiting','timed-out']);
+  const rejected=assert.rejects(read(url),error=>error.code==='HLS_PLAYER_KEY_NOT_READY'&&/최대 1초 동안 확인하지 못했습니다/.test(error.safeMessage));
+  await new Promise(resolve=>setImmediate(resolve));
+  for(const delta of [100,100,100,20]){
+   clockMs+=delta;t.mock.timers.tick(delta);
+   await new Promise(resolve=>setImmediate(resolve));
+  }
+  await rejected;
+  assert.equal(reads,4);assert.deepEqual(waitStates,['waiting','timed-out']);
+  t.mock.timers.reset();clock.mock.restore();
    reads=0;waitStates.length=0;
    globalThis.chrome.runtime.sendMessage=async()=>{reads++;if(reads===1)return {ok:false,code:'HLS_PLAYER_KEY_NOT_READY',sourceDiagnostics:{playerKeyCheck:'segment-mismatch',sourcePlayingCount:1}};return {ok:true,bytes:Array(16).fill(9),sourceDiagnostics:{playerKeyCheck:'ready',sourcePlayingCount:1}};};
    const recovered=await createPlayerKeyRequest('bound-job',{cacheWaitMs:1000,pollIntervalMs:100,onWait:value=>waitStates.push(value.state)})(url);

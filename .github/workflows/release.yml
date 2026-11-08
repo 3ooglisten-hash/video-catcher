@@ -12,17 +12,26 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # 태그·릴리스 생성에만 필요
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  validate:
+    uses: ./.github/workflows/ci.yml
   release:
+    needs: validate
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-release.mjs
 
       - name: Read version
         id: v
