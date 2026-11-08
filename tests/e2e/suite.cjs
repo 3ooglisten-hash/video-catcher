@@ -19,12 +19,23 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
 
 (async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vcs-'));
+  const downloadDir = path.join(profile, 'downloads');
+  fs.mkdirSync(path.join(profile, 'Default'), {recursive: true});
+  fs.mkdirSync(downloadDir);
+  fs.writeFileSync(path.join(profile, 'Default/Preferences'), JSON.stringify({
+    download: {default_directory: downloadDir, prompt_for_download: false}
+  }));
   const chrome = spawn(CHROME, ['--headless', '--no-sandbox', '--remote-debugging-port=9334',
     `--user-data-dir=${profile}`, `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run', 'about:blank'],
   {env: {...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8'}, stdio: 'ignore'});
   await sleep(2500);
   const browser = await chromium.connectOverCDP('http://localhost:9334');
   const ctx = browser.contexts()[0];
+  // connectOverCDP installs Playwright's GUID-based download interception.
+  // Restore native download behavior so we verify the extension's real paths.
+  const downloadSession = await browser.newBrowserCDPSession();
+  await downloadSession.send('Browser.setDownloadBehavior', {behavior: 'default'});
+  await downloadSession.detach();
   // Unpacked extension id: SHA-256 of the absolute path, first 32 hex digits mapped to a–p.
   ID = crypto.createHash('sha256').update(fs.realpathSync(EXT)).digest('hex').slice(0, 32).replace(/./g, c => String.fromCharCode(97 + parseInt(c, 16)));
   const errors = [];
@@ -321,6 +332,10 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
         await save.waitForSelector('#redirect-approval:not([hidden])', {timeout: 20000});
         host = await save.textContent('#redirect-host');
         await save.click('#redirect-follow');
+      } else {
+        // REQUEST_REDIRECT_BLOCKED is an intermediate state while the page
+        // validates the same-origin target and automatically starts again.
+        await save.waitForFunction(() => document.querySelector('#task-state').dataset.state === 'complete', null, {timeout: 30000});
       }
       const s = await settle(save);
       ok(name, s.state === 'complete' && (!approve || host === '127.0.0.1:8767'), `${s.state} | ${s.status} | host=${host} | redirectTo=${item.redirectTo}`);
