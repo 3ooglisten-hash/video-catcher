@@ -6,6 +6,8 @@
 
 ## 빠른 시작
 
+Chrome·Edge **142 이상**이 필요합니다.
+
 1. 제공된 설치 ZIP의 압축을 풉니다. 설치본과 소스·테스트 묶음은 별개입니다.
 2. Chrome은 `chrome://extensions`, Edge는 `edge://extensions`를 엽니다.
 3. **개발자 모드**를 켭니다.
@@ -20,6 +22,9 @@
 | --- | --- |
 | 미디어 감지 | 현재 페이지에서 감지한 미디어 소스 확인 |
 | 직접 저장 | 원본 서버·CDN에서 파일 다운로드 |
+| 이어받기 | 실패·중단 후 받은 구간을 재사용하고 일반 파일 연결 끊김 복구 |
+| 대기열 | 여러 영상을 순서대로 저장 |
+| 자막·별도 음성 | 자막을 SRT로 저장하고 분리된 HLS 음성을 영상과 합치기 |
 | 브라우저 지원 | Chrome·Edge의 Manifest V3 확장 |
 | 검사 자료 | 합성 데이터 기반 자동 검사와 보안·검증 보고서 |
 
@@ -44,12 +49,19 @@
 Node.js 22 이상이 필요합니다.
 
 ```sh
-npm install
+npm ci
+npm run check:release
 npm test
 npm run test:browser
 ```
 
 브라우저 검사 환경은 [검증 보고서](TESTING.ko.txt)를 따릅니다. `tests/`의 합성 데이터는 사용자 미디어가 아닙니다.
+
+현재 기능의 종단 검사 준비·실행 방법은 [종단 시험 안내](tests/e2e/README.ko.txt)를 참고하세요.
+PR과 main의 CI는 버전·릴리스 노트 일치, 단위 검사, 종단 검사 및 다운로드 이름 검사를 실행합니다.
+자동 릴리스도 같은 검사를 통과한 커밋만 ZIP으로 배포합니다. 확장 버전을 올릴 때는
+`extension/manifest.json`, `package.json`, `package-lock.json`의 버전과
+`RELEASE_NOTES.md` 맨 위 버전 제목·변경 내용을 함께 갱신하세요.
 
 | 경로 | 내용 |
 | --- | --- |

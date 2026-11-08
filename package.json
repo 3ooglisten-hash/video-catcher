@@ -6,6 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "check:release": "node scripts/check-release.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "node tests/run-browser.cjs",
     "test:e2e": "node tests/e2e/suite.cjs"
