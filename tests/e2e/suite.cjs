@@ -82,7 +82,7 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
     const info = probe(d.file);
     ok('hls-ts-mp4', s.state === 'complete' && /video/.test(info) && /audio/.test(info) && /duration=24\.0/.test(info), `${s.state} | ${s.title} | ${info.replace(/\n/g, ' ')}`);
     ok('tab-title', /^✓ 저장 완료/.test(s.title), s.title);
-    ok('no-ask-subfolder', /영상 담기/.test(d.name || '') || d.file.length > 0, JSON.stringify(d).slice(0, 160));
+    ok('no-ask-subfolder', path.basename(path.dirname(d.file)) === '영상 담기', JSON.stringify(d).slice(0, 160));
     await page.close();
   }
   // 2. Separate audio + audio select + subtitles
@@ -360,5 +360,5 @@ const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).di
   fs.writeFileSync(path.join(__dirname, 'suite-results.json'), JSON.stringify(results, null, 1));
   await browser.close().catch(() => {});
   chrome.kill();
-  process.exit(0);
+  process.exit(results.some(result => !result.pass) ? 1 : 0);
 })().catch(e => { console.error('SUITE ERROR', e); process.exit(1); });
