@@ -17,6 +17,14 @@ function resolve(value, base) {
   if (!result || value.includes('{$')) throw hlsError('HLS_URL_UNSUPPORTED', '지원하지 않는 재생목록 주소 형식입니다.');
   return result;
 }
+// Compare init sections by content, not by the per-tag KEY id: playlists that
+// repeat an identical #EXT-X-KEY/#EXT-X-MAP before every segment are unchanged.
+function initSignature(init) {
+  if (!init) return '';
+  const {url, range, encryption} = init;
+  return JSON.stringify([url, range?.start ?? null, range?.end ?? null, encryption?.url ?? null, encryption?.iv ?? null]);
+}
+
 function range(value, url, previous) {
   if (!value) return null;
   const match = value.match(/^(\d+)(?:@(\d+))?$/);
@@ -78,7 +86,7 @@ export function parsePlaylist(text, base) {
       if (!entry.URI) throw hlsError('HLS_INIT_MISSING', '초기화 파일 주소가 없습니다.');
       const url = resolve(entry.URI, base);
       const next = {url, sequence:'initSegment', range: range(entry.BYTERANGE, url, init), encryption:segmentEncryption(key,0n,{init:true})};
-      if (segments.length && !pendingDiscontinuities && JSON.stringify(init) !== JSON.stringify(next)) throw hlsError('HLS_INIT_CHANGED', '구간 전환 표시 없이 초기화 파일이 바뀌었습니다. 안전하게 저장할 수 없습니다.');
+      if (segments.length && !pendingDiscontinuities && initSignature(init) !== initSignature(next)) throw hlsError('HLS_INIT_CHANGED', '구간 전환 표시 없이 초기화 파일이 바뀌었습니다. 안전하게 저장할 수 없습니다.');
       init = next;
     } else if (line === '#EXT-X-ENDLIST') {
       ended = true;

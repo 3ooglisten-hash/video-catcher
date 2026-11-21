@@ -84,7 +84,7 @@ export async function startHlsTransfer(page, saveOverride = '', original = false
       requestMode: 'extension'
     };
   }
-  page.clearPendingDelivery?.();
+  await page.clearPendingDelivery?.();
   page.pageRetryAvailable = false;
   $('page-retry').hidden = true;
   $('page-retry-note').hidden = true;

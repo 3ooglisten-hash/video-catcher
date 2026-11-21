@@ -6,6 +6,8 @@ import {assertRequestTarget} from './network-security.mjs';
 import {resolveSource,sourceTarget,sourceErrorCode,findCurrentSources} from './source-routing.mjs';
 import './title-reader.js';
 import {NOTICE_TRACKED,versionLess} from './settings.mjs';
+import {createInferenceTracker} from './playlist-inference.mjs';
+import {listCaptures,saveCapture,clearCapture} from './mse-routing.mjs';
 
 // One-time notice for people who used a version before browser-tracked saving
 // (1.21.0): the completion card explains that [폴더 열기] now opens the exact
@@ -112,11 +114,16 @@ function merge(state, candidate, frameId, sourceDocument) {
   const kind = classify(url, candidate.mime, candidate.source === 'player');
   if (!url || !kind) return;
   let item = state.items.find(v => v.url === url);
+  const created = !item;
   if (!item) {
     item = {id: crypto.randomUUID(), url, kind, firstSeen: Date.now()};
     state.items.push(item);
   }
   item.kind = kind;
+  // An inferred playlist stays marked until a real signal (suffix, MIME,
+  // player) confirms the same address.
+  if (candidate.discovery === 'segment-inference') { if (created) item.discovery = 'segment-inference'; }
+  else if (item.discovery) delete item.discovery;
   if (candidate.requestContext) item.requestContext = candidate.requestContext;
   // The page's own request followed these redirects, so the final address is
   // observed, not guessed. HLS needs a playlist target; a file keeps whatever
@@ -146,7 +153,7 @@ function merge(state, candidate, frameId, sourceDocument) {
 }
 
 chrome.webRequest.onBeforeRequest.addListener(details => {
-  if (details.tabId >= 0) {forgetContexts(details.tabId);forgetRedirects(details.tabId);serial(details.tabId, () => persist(details.tabId, empty()));serial(-3,()=>clearSourceBindings(details.tabId));}
+  if (details.tabId >= 0) {forgetContexts(details.tabId);forgetRedirects(details.tabId);inference.reset(details.tabId);serial(details.tabId, () => persist(details.tabId, empty()));serial(-3,()=>clearSourceBindings(details.tabId));}
 }, {urls: ['http://*/*', 'https://*/*'], types: ['main_frame']});
 
 chrome.webRequest.onSendHeaders.addListener(details => {
@@ -243,9 +250,36 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
   });
 }, {urls: ['http://*/*', 'https://*/*']}, ['responseHeaders']);
 
+// ---- Playlist inference (blob/MSE players) --------------------------------
+// See playlist-inference.mjs. Only responses that classify() does not already
+// recognize are observed; nothing is fetched. Storage is written only when a
+// candidate is promoted or the segment count reaches a power of two.
+const inference = createInferenceTracker();
+function syncInference(tabId){
+  const found=inference.promote(tabId),{segments,inferred}=inference.stats(tabId);
+  if(!found.length && !(segments>0 && (segments&(segments-1))===0))return;
+  serial(tabId,async()=>{
+    const state=await getState(tabId);
+    for(const c of found)merge(state,{url:c.url,mime:'application/vnd.apple.mpegurl',source:'network',discovery:'segment-inference',requestContext:c.requestContext},
+      c.frameId,{tabId,frameId:c.frameId,documentId:c.documentId});
+    state.inference={segments,inferred};
+    await persist(tabId,state);
+  });
+}
+chrome.webRequest.onHeadersReceived.addListener(details => {
+  if (details.tabId < 0 || details.initiator === chrome.runtime.getURL('').slice(0, -1) || details.method !== 'GET' || ![200, 206].includes(details.statusCode)) return;
+  const headers = details.responseHeaders || [];
+  const mime = headers.find(h => h.name.toLowerCase() === 'content-type')?.value || '';
+  if (classify(details.url, mime)) return; // handled by the detection listener above
+  const role = inference.observe(details.tabId, {url: details.url, mime, size: totalSize(headers), status: details.statusCode,
+    documentId: details.documentId, frameId: details.frameId, requestContext: requests.get(details.requestId)});
+  if (role === 'segment' || role === 'weak-segment') syncInference(details.tabId);
+}, {urls: ['http://*/*', 'https://*/*'], types: ['xmlhttprequest', 'other']}, ['responseHeaders']);
+
 chrome.tabs.onRemoved.addListener(id => {
   forgetContexts(id);
   forgetRedirects(id);
+  inference.forget(id);
   serial(id, () => chrome.storage.session.remove(key(id)));
   serial(-3,()=>clearSourceBindings(id));
 });
@@ -360,6 +394,14 @@ async function sourceTransfer(job, action, transferId = '', url = '', range = nu
   }
 }
 
+// The save tab must still exist. Without the `tabs` permission Chrome redacts
+// tab.url for extension pages, so compare the URL only when it is visible; the
+// binding itself is enforced by saveDocumentId, and replies reach only the
+// sending document.
+function saveTabMatches(tab,sender){
+  return !!tab && (tab.url===undefined || tab.url===sender.url);
+}
+
 async function handle(message, sender) {
   await startup;
   if (message?.type === 'DETECTED') {
@@ -384,6 +426,9 @@ async function handle(message, sender) {
         [name,Number.isInteger(message.detection?.[name]) ? Math.min(10000,Math.max(0,message.detection[name])) : 0]));
       state.frames[frame] = {blob: !!message.blob, encrypted: !!message.encrypted, title:titleCandidate(message.pageTitle),detection};
       await persist(sender.tab.id, state);
+      // A blob player makes large ambiguous responses count as segments.
+      inference.setBlob(sender.tab.id, Object.values(state.frames).some(f => f.blob));
+      syncInference(sender.tab.id);
       return {ok: true};
     });
   }
@@ -499,7 +544,7 @@ async function handle(message, sender) {
       finally{keyOperations.delete(operationKey);}
       const checkCurrent=(await chrome.storage.session.get(jobKey))[jobKey];
       let checkTab;try{checkTab=await chrome.tabs.get(sender.tab.id);}catch{}
-      if(!checkCurrent || checkCurrent.tabId!==job.tabId || checkCurrent.saveDocumentId!==job.saveDocumentId || checkTab?.url!==sender.url)return {ok:false,code:'SOURCE_JOB_EXPIRED'};
+      if(!checkCurrent || checkCurrent.tabId!==job.tabId || checkCurrent.saveDocumentId!==job.saveDocumentId || !saveTabMatches(checkTab,sender))return {ok:false,code:'SOURCE_JOB_EXPIRED'};
       return checkResult;
     }
     let url=httpURL(message.url);if(!url)return {ok:false,code:'HLS_PLAYER_KEY_NOT_READY'};
@@ -512,7 +557,7 @@ async function handle(message, sender) {
     finally{keyOperations.delete(operationKey);}
     const current=(await chrome.storage.session.get(jobKey))[jobKey];
     let saveTab;try{saveTab=await chrome.tabs.get(sender.tab.id);}catch{}
-    if(!current || current.tabId!==job.tabId || current.saveDocumentId!==job.saveDocumentId || saveTab?.url!==sender.url){
+    if(!current || current.tabId!==job.tabId || current.saveDocumentId!==job.saveDocumentId || !saveTabMatches(saveTab,sender)){
       result.bytes?.fill(0);return {ok:false,code:'SOURCE_JOB_EXPIRED'};
     }
     // Return only to the bound save document. No storage or shared cache.
@@ -615,6 +660,15 @@ async function handle(message, sender) {
   }
   await (queues.get(tabId) || Promise.resolve());
   const state = await getState(tabId);
+  // blob: players: recordings of what the page appended to MediaSource.
+  if (message.type === 'MSE_LIST') return {ok:true, captures:await listCaptures(tabId,state.frames)};
+  if (message.type === 'MSE_CLEAR') return clearCapture(tabId,message.capture || {});
+  if (message.type === 'MSE_SAVE') {
+    const capture=message.capture || {};
+    const tab=await chrome.tabs.get(tabId).catch(()=>null);
+    const title=videoTitle(state,{sourceDocument:{frameId:capture.frameId}},tab?.title || 'video');
+    return saveCapture(tabId,capture,title,state.frames);
+  }
   if (message.type === 'LIST') {
     // The popup needs only whether routing context was captured, never its values.
     return {ok:true, ...state, items:state.items.map(({requestContext, ...item}) => ({...item, title:videoTitle(state,item), hasContext:!!contextHeaders(requestContext, item.url).length}))};
@@ -793,15 +847,29 @@ async function reconcileJobs(){
  const owned=new Set(),version=chrome.runtime.getManifest().version;
  for(const [key,job] of Object.entries(all)){
   if(!key.startsWith('job:'))continue;
-  const id=key.slice(4),url=chrome.runtime.getURL((job.kind==='file'?'file':'hls')+'.html#'+id);
+  const id=key.slice(4);
+  // One broken job must not poison startup: every message awaits it.
+  try{await reconcileJob(key,id,job,all,tabs,rules,owned,version);}
+  catch(error){
+   console.warn('reconcile job failed',id,error);
+   // Fall back to dropping the stored record if a full expiry also fails.
+   try{await expireJob(id,job,job?.tabId);}catch{await chrome.storage.session.remove(key).catch(()=>{});}
+  }
+ }
+ try{await removeRules(rules.filter(r=>!owned.has(r.id)).map(r=>r.id));}catch(error){console.warn('orphan rule sweep failed',error);}
+ const latest=await chrome.storage.session.get(null);
+ for(const [key,id] of Object.entries(latest))if(key.startsWith('job-tab:') && !latest['job:'+id])await chrome.storage.session.remove(key);
+}
+async function reconcileJob(key,id,job,all,tabs,rules,owned,version){
+  const url=chrome.runtime.getURL((job.kind==='file'?'file':'hls')+'.html#'+id);
   // The tabs permission is intentionally absent: extension-tab URLs can be redacted.
   // A persisted owner plus a live tab is retained; its exact document is checked on messages.
   const mapped=Object.entries(all).find(([key,value])=>key.startsWith('job-tab:') && value===id);
   const owner=job.tabId ?? (mapped ? Number(mapped[0].slice(8)) : undefined);
   const tab=tabs.find(t=>owner ? t.id===owner && (!t.url || t.url===url) : t.url===url);
   const waitingInQueue=job.queued && !job.tabId && Date.now()-(job.created || 0)<12*60*60*1000;
-  if((job.version && job.version!==version) || (!tab && !waitingInQueue && (job.tabId || Date.now()-(job.created || 0)>120000))){await expireJob(id,job,job.tabId);continue;}
-  if(!tab)continue;
+  if((job.version && job.version!==version) || (!tab && !waitingInQueue && (job.tabId || Date.now()-(job.created || 0)>120000))){await expireJob(id,job,job.tabId);return;}
+  if(!tab)return;
   job.tabId=tab.id;
   const present=(job.ruleIds || []).filter(id=>rules.some(r=>r.id===id));
   // A source tab can disappear before Chrome accepts rule removal. Never
@@ -815,12 +883,9 @@ async function reconcileJobs(){
   }
   for(const id of job.ruleIds || [])owned.add(id);
   await chrome.storage.session.set({[key]:job,['job-tab:'+tab.id]:id});
- }
- await removeRules(rules.filter(r=>!owned.has(r.id)).map(r=>r.id));
- const latest=await chrome.storage.session.get(null);
- for(const [key,id] of Object.entries(latest))if(key.startsWith('job-tab:') && !latest['job:'+id])await chrome.storage.session.remove(key);
 }
-const startup=serial(-3,reconcileJobs);
+// Never let startup reject: handle() awaits it before every message.
+const startup=serial(-3,reconcileJobs).catch(error=>console.warn('startup reconcile failed',error));
 chrome.tabs.onUpdated.addListener((tabId,change)=>{
  if(!change.url)return;
  serial(-3,async()=>{

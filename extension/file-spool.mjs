@@ -57,6 +57,13 @@ export async function transferFileToSpool(url, {
     signal?.throwIfAborted();
     let {names, bytes: offset} = committedChunks(spool);
     const meta = spool.meta || {};
+    // Every chunk is already committed (e.g. the delivery step was canceled
+    // after a complete download): reuse it instead of fetching again.
+    if (offset > 0 && Number.isSafeInteger(meta.total) && meta.total === offset) {
+      await spool.flush();
+      onProgress({bytes: offset, total: meta.total, resumedFrom: offset, phase: 'fetch'});
+      return {bytes: offset, total: meta.total, resumedFrom: offset, resumes, integrity: 'length-verified'};
+    }
     if (offset > 0 && !(Number.isSafeInteger(meta.total) && meta.total > offset)) {
       await spool.reset({});
       ({names, bytes: offset} = committedChunks(spool));
@@ -80,6 +87,12 @@ export async function transferFileToSpool(url, {
       });
       clearTimeout(timer);
       if (!response.ok) {
+        // 416/412 on a resume means the stored range no longer fits the
+        // server's file (it shrank or changed): start over instead of failing.
+        if (resuming && (response.status === 416 || response.status === 412)) {
+          restart = true;
+          throw transferError('RESUME_REJECTED', '서버의 파일이 바뀌어 처음부터 다시 받습니다.');
+        }
         const retryAfter = retryAfterMilliseconds(response.headers.get('retry-after'));
         const hint = response.status === 401 || response.status === 403 ? '원본 페이지를 새로고침하고 재생한 뒤 확장에서 다시 선택해 주세요.' : '잠시 후 다시 시도해 주세요.';
         throw Object.assign(transferError(`HTTP_${response.status}`, `영상 서버가 요청을 거부했습니다. ${hint}`), {retryAfterMs: retryAfter, httpStatus: response.status});
