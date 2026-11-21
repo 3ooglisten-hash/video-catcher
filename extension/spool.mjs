@@ -2,8 +2,9 @@
 //
 // Each finished network piece (an HLS segment/init after decryption and
 // validation, or a fixed-size chunk of an ordinary file) is written to its own
-// OPFS file and closed immediately. A closed file is committed, so a crash, a
-// closed tab or a failed request loses at most the piece in flight. A small
+// OPFS file and closed immediately. File chunks are recorded in the manifest
+// as soon as they are committed; small HLS pieces are recorded at most every
+// 2 s, so a crash may re-fetch those last few seconds of pieces. A small
 // manifest records which pieces are complete; a piece counts only when the
 // manifest lists it AND its file has exactly the recorded size.
 //
@@ -120,7 +121,9 @@ export class Spool {
         await writable.close();
         this.manifest.pieces[safe] = size;
         this.dirty = true;
-        if (Date.now() - this.lastFlush > 2000) await this.flush();
+        // Chunks are large (16 MiB) and few: record each one immediately so a
+        // crash never discards a committed chunk as "not vouched for".
+        await this.flush();
       },
       abort: () => writable.abort().catch(() => {})
     };
@@ -151,14 +154,17 @@ export class Spool {
   }
 
   async flush() {
+    // Wait out an in-flight write, then write again if something changed
+    // after its snapshot was taken; otherwise the last commit could be lost.
+    // (No await between this loop and setting `flushing` below.)
+    while (this.flushing) await this.flushing;
     if (this.closed || !this.dirty) return;
-    if (this.flushing) return this.flushing;
     this.dirty = false;
     this.lastFlush = Date.now();
     this.manifest.updated = Date.now();
     const body = new TextEncoder().encode(JSON.stringify(this.manifest));
     this.flushing = writeBytes(this.directory, MANIFEST, body)
-      .catch(() => { this.dirty = true; })
+      .catch(error => { this.dirty = true; throw Object.assign(spoolError('SPOOL_WRITE_FAILED', '이어받기 기록을 보관하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.'), {cause: error}); })
       .finally(() => { this.flushing = null; });
     return this.flushing;
   }

@@ -23,6 +23,22 @@ jobs:
       - run: npm run check:release
       - run: npm test
       - run: npx playwright install --with-deps chromium
+      - name: Allow the test Chromium to use its sandbox
+        run: |
+          # Ubuntu restricts user namespaces for downloaded browsers. Allow
+          # only this exact test binary; keep Chromium's own sandbox enabled.
+          # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+          test_chromium=$(node -p "require('playwright').chromium.executablePath()")
+          sudo tee /etc/apparmor.d/video-catcher-test-chromium > /dev/null <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile video-catcher-test-chromium "$test_chromium" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/video-catcher-test-chromium
+      - name: Verify MediaSource capture and downloads
+        run: node tests/mse-browser-test.cjs
       - name: Prepare synthetic media and test extension
         run: |
           sudo apt-get update
