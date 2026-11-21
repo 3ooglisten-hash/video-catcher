@@ -19,8 +19,9 @@ export function playlistTargets(playlist) {
   for (const segment of playlist?.segments || []) {
     targets.push({url: segment.url});
     if (segment.init?.url) targets.push({url: segment.init.url});
-    if (segment.encryption?.uri) targets.push({url: segment.encryption.uri, purpose: 'key'});
-    if (segment.init?.encryption?.uri) targets.push({url: segment.init.encryption.uri, purpose: 'key'});
+    // parseEncryption() exposes the resolved key address as `url`.
+    if (segment.encryption?.url) targets.push({url: segment.encryption.url, purpose: 'key'});
+    if (segment.init?.encryption?.url) targets.push({url: segment.init.encryption.url, purpose: 'key'});
   }
   return targets;
 }

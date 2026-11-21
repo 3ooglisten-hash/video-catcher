@@ -23,6 +23,8 @@ jobs:
       - run: npm run check:release
       - run: npm test
       - run: npx playwright install --with-deps chromium
+      - name: Verify MediaSource capture and downloads
+        run: node tests/mse-browser-test.cjs
       - name: Prepare synthetic media and test extension
         run: |
           sudo apt-get update

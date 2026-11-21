@@ -393,6 +393,9 @@ vc-saved-folder { display: block; margin-top: 12px; }
 .queue-list li { display: flex; align-items: center; gap: 8px; min-height: 34px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .queue-list li:first-child { border-top: 0; }
 .queue-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#mse-list li { flex-wrap: wrap; padding: 8px 0; }
+#mse-list .queue-name { flex-basis: 100%; white-space: normal; }
+.mse-warning { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; line-height: 1.5; }
 .queue-status { flex: 0 0 auto; color: var(--muted); }
 .queue-list li[data-status="running"] .queue-status { color: var(--accent-ink); font-weight: 700; }
 .queue-list li[data-status="done"] .queue-status { color: var(--success); }

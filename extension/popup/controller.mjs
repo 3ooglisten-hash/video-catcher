@@ -6,6 +6,7 @@ import {MediaList} from './media-list.mjs';
 import {emptyView, fingerprintOf, pageFlags, sortMedia} from './model.mjs';
 import {buildDetectionReport} from './detection-report.mjs';
 import {QueuePanel} from './queue.mjs';
+import {MsePanel} from './mse-panel.mjs';
 
 export class PopupController {
   constructor() {
@@ -15,6 +16,7 @@ export class PopupController {
     this.scanError = '';
     this.list = new MediaList($('list'), (item, index) => this.createCard(item, index));
     this.queue = new QueuePanel(this);
+    this.mse = new MsePanel(this);
   }
 
   createCard(item, index) {
@@ -52,6 +54,8 @@ export class PopupController {
     void this.queue.update().catch(() => {});
     if (!this.tab?.id || this.refreshing) return;
     const state = await this.send('LIST');
+    // Recordings exist only for blob: players; skip the frame sweep otherwise.
+    void this.mse.update(pageFlags(this.tab, state).blob).catch(() => {});
     const next = fingerprintOf(state, this.scanError);
     if (next === this.fingerprint) return;
     this.fingerprint = next;
@@ -76,7 +80,8 @@ export class PopupController {
       protectedPage: flags.protectedPage,
       scanError: this.scanError,
       encrypted: flags.encrypted,
-      blob: flags.blob
+      blob: flags.blob,
+      segments: flags.segments
     });
     $('empty-title').textContent = empty.title;
     $('empty-description').textContent = empty.description;

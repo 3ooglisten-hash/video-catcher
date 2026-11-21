@@ -10,13 +10,13 @@ import {versionLess, downloadTarget} from '../extension/settings.mjs';
 const media = (count, {duration = 4, query = 'token=a', disc = -1} = {}) => parsePlaylist(['#EXTM3U', '#EXT-X-TARGETDURATION:4',
   ...Array.from({length: count}, (_, i) => [...(i === disc ? ['#EXT-X-DISCONTINUITY'] : []), `#EXTINF:${duration},`, `seg${i}.ts?${query}`]).flat(), '#EXT-X-ENDLIST'].join('\n'), 'https://cdn.example/v/index.m3u8');
 
-test('spool names are stable by media sequence and the identity ignores query tokens', () => {
+test('spool names are stable but identity retains content-selecting queries', () => {
   const first = media(3), renewed = media(3, {query: 'token=b'});
   assert.deepEqual(planPieces(first, 'v').pieces.map(piece => piece.spoolName), ['vs0', 'vs1', 'vs2']);
-  assert.deepEqual(playlistIdentity(first), playlistIdentity(renewed));
+  assert.notDeepEqual(playlistIdentity(first), playlistIdentity(renewed));
   assert.notDeepEqual(playlistIdentity(first), playlistIdentity(media(4)));
   assert.equal(pathKey('https://cdn.example/a/b.ts?sig=secret#x'), 'https://cdn.example/a/b.ts');
-  assert.equal(JSON.stringify(playlistIdentity(first)).includes('token'), false);
+  assert.equal(JSON.stringify(playlistIdentity(first)).includes('token=a'), true);
 });
 
 test('range slicing keeps overlapping segments, keeps sequence numbers and reports the real span', () => {
