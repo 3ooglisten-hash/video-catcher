@@ -47,7 +47,7 @@ export async function startFileTransfer(page, saveOverride = '', usePage = false
     }
   }
 
-  page.clearPendingDelivery();
+  await page.clearPendingDelivery();
   page.busy = true;
   $('cancel').disabled = false;
   page.errorCode = '';
