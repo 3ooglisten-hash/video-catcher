@@ -55,7 +55,12 @@ const server = http.createServer(async (req, res) => {
   const bytes = await fs.readFile(zipPath); assert.equal(bytes.readUInt32LE(), 0x04034b50);
   for (const name of ['video-1.mp4', 'video-2.mp4', 'README.txt']) assert.ok(bytes.includes(Buffer.from(name)));
   console.log('PASS: quality changes request one ZIP containing every generation');
-  const popup = await context.newPage(); await popup.setViewportSize({width: 410, height: 720}); await popup.goto(ext + 'popup.html');
+  const popup = await context.newPage(); await popup.setViewportSize({width: 410, height: 720});
+  // This tab is the panel fixture, not the browser action popup. Its real
+  // controller would inspect the active extension tab and asynchronously clear
+  // our supplied source's rows. Test the panel with one owner and real messaging.
+  await popup.route(ext + 'popup.js', route => route.fulfill({contentType: 'text/javascript', body: ''}));
+  await popup.goto(ext + 'popup.html');
   await popup.evaluate(async tabId => {
     const {MsePanel} = await import('./popup/mse-panel.mjs');
     window.fixturePanel = new MsePanel({tab: {id: tabId}, setStatus: text => { document.getElementById('status').textContent = text; }});
