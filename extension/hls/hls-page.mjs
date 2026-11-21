@@ -308,13 +308,15 @@ export class HlsPage {
     this.updateSpoolNote();
   }
 
-  clearPendingDelivery() {
+  // Resolves once the spool lock is released, so a new transfer can reopen it
+  // without hitting SPOOL_BUSY.
+  async clearPendingDelivery() {
     const pending = this.pendingDelivery;
     if (!pending) return;
     this.pendingDelivery = null;
     $('resave').hidden = true;
     void pending.staged?.remove();
-    void pending.spool?.close();
+    await pending.spool?.close().catch(() => {});
   }
 
   bind() {

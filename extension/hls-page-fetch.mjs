@@ -38,7 +38,7 @@ export function createPageFetch(jobId, {onSource = () => {}} = {}) {
       let result;
       try {
         result = await chrome.runtime.sendMessage({type:'PAGE_TRANSFER',jobId,transferId,action,url,purpose:mediaStage==='key-fetch'?'key':'media',
-          range:new Headers(headers).get('range')});
+          range:new Headers(headers).get('range'), ifRange:new Headers(headers).get('if-range')});
       } catch { throw pageError('SOURCE_BRIDGE_FAILED'); }
       if (!result?.ok) throw pageError(result?.code || 'SOURCE_BRIDGE_FAILED');
       if (action!=='cancel' && result.result?.sourceDiagnostics) onSource(result.result.sourceDiagnostics);

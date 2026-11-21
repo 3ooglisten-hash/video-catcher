@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "영상 담기 · Video Catcher",
-  "version": "1.23.0",
+  "version": "1.23.1",
   "description": "현재 탭의 동영상 주소를 찾아 일반 파일과 지원되는 HLS 영상을 저장합니다.",
   "minimum_chrome_version": "142",
   "permissions": [
@@ -36,6 +36,19 @@
         "https://*/*"
       ],
       "js": [
+        "mse-capture.js"
+      ],
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
         "title-reader.js",
         "source-reader.js",
         "content.js"
@@ -43,6 +56,20 @@
       "all_frames": true,
       "match_origin_as_fallback": true,
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "mse-save.mjs",
+        "zip-stream.mjs",
+        "media.mjs",
+        "vendor/mediabunny-1.61.5.mjs"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ],
   "content_security_policy": {

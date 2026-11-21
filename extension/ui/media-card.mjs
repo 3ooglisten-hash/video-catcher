@@ -30,6 +30,8 @@ function durationOf(seconds) {
 }
 
 function formatOf(item) {
+  // Inferred from segment requests; the save page verifies it is a playlist.
+  if (item.discovery === 'segment-inference') return `${item.kind.toUpperCase()} · 추정`;
   if (item.kind !== 'file') return item.kind.toUpperCase();
   const fromMime = item.mime?.split('/')[1]?.split(';')[0];
   const fromPath = hostOf(item.url) ? new URL(item.url).pathname.match(/\.([a-z0-9]+)$/i)?.[1] : '';

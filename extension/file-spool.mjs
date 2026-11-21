@@ -46,7 +46,11 @@ function contentRange(response) {
   return [start, end, total].every(Number.isSafeInteger) ? {start, end, total} : null;
 }
 
-const validatorOf = response => response.headers.get('etag') || response.headers.get('last-modified') || '';
+const strongValidator = value => typeof value === 'string' && /^"[^"\r\n]*"$/.test(value);
+const validatorOf = response => {
+  const etag = response.headers.get('etag');
+  return strongValidator(etag) ? etag : '';
+};
 
 export async function transferFileToSpool(url, {
   spool, fetchImpl = fetch, signal, onProgress = () => {}, maxResumes = FILE_AUTO_RESUMES, wait = retryDelay, idleMs = 45000
@@ -57,7 +61,14 @@ export async function transferFileToSpool(url, {
     signal?.throwIfAborted();
     let {names, bytes: offset} = committedChunks(spool);
     const meta = spool.meta || {};
-    if (offset > 0 && !(Number.isSafeInteger(meta.total) && meta.total > offset)) {
+    // Every chunk is already committed (e.g. the delivery step was canceled
+    // after a complete download): reuse it instead of fetching again.
+    if (offset > 0 && Number.isSafeInteger(meta.total) && meta.total === offset) {
+      await spool.flush();
+      onProgress({bytes: offset, total: meta.total, resumedFrom: offset, phase: 'fetch'});
+      return {bytes: offset, total: meta.total, resumedFrom: offset, resumes, integrity: 'length-verified'};
+    }
+    if (offset > 0 && (!(Number.isSafeInteger(meta.total) && meta.total > offset) || !strongValidator(meta.validator))) {
       await spool.reset({});
       ({names, bytes: offset} = committedChunks(spool));
       resumedFrom = 0;
@@ -76,10 +87,16 @@ export async function transferFileToSpool(url, {
       arm();
       response = await fetchImpl(url, {
         credentials: 'omit', signal: controller.signal, mediaPartial: resuming,
-        headers: resuming ? {Range: `bytes=${offset}-${meta.total - 1}`} : {}
+        headers: resuming ? {Range: `bytes=${offset}-${meta.total - 1}`, 'If-Range': meta.validator} : {}
       });
       clearTimeout(timer);
       if (!response.ok) {
+        // 416/412 on a resume means the stored range no longer fits the
+        // server's file (it shrank or changed): start over instead of failing.
+        if (resuming && (response.status === 416 || response.status === 412)) {
+          restart = true;
+          throw transferError('RESUME_REJECTED', '서버의 파일이 바뀌어 처음부터 다시 받습니다.');
+        }
         const retryAfter = retryAfterMilliseconds(response.headers.get('retry-after'));
         const hint = response.status === 401 || response.status === 403 ? '원본 페이지를 새로고침하고 재생한 뒤 확장에서 다시 선택해 주세요.' : '잠시 후 다시 시도해 주세요.';
         throw Object.assign(transferError(`HTTP_${response.status}`, `영상 서버가 요청을 거부했습니다. ${hint}`), {retryAfterMs: retryAfter, httpStatus: response.status});
@@ -92,7 +109,7 @@ export async function transferFileToSpool(url, {
         const validator = validatorOf(response);
         const encoded = (response.headers.get('content-encoding') || 'identity').toLowerCase() !== 'identity';
         if (!range || encoded || range.start !== offset || range.end !== meta.total - 1 || range.total !== meta.total ||
-            (meta.validator && validator && validator !== meta.validator)) {
+            !validator || validator !== meta.validator) {
           // The server ignored the range or the file changed: start over.
           restart = true;
           throw transferError('RESUME_REJECTED', '서버가 이어받기 요청을 받지 않아 처음부터 다시 받습니다.');

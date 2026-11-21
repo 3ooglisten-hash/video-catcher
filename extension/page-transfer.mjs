@@ -1,6 +1,6 @@
 // This function is serialized by chrome.scripting into the source document's
 // isolated world. Keep it self-contained; page scripts cannot access its state.
-export async function pageTransfer(action, jobId, transferId, url, range, rootURL, expectedDocumentURL, allowedOrigins, allowHttp, purpose='media') {
+export async function pageTransfer(action, jobId, transferId, url, range, rootURL, expectedDocumentURL, allowedOrigins, allowHttp, purpose='media', ifRange=null) {
   const ipv6Groups=host=>{
     let value=host.toLowerCase();
     const dot=value.lastIndexOf(':');
@@ -78,6 +78,7 @@ export async function pageTransfer(action, jobId, transferId, url, range, rootUR
       arm(entry);
       transfers.set(key,entry);
       const fetchOptions={credentials:target.protocol==='https:'?'same-origin':'omit',referrerPolicy:purpose==='key'?'strict-origin-when-cross-origin':'origin',cache:'no-store',signal:controller.signal,headers:range ? {Range:range} : {},redirect:'manual'};
+      if (range && typeof ifRange === 'string' && ifRange.length <= 1024 && /^"[^"\r\n]*"$/.test(ifRange)) fetchOptions.headers['If-Range'] = ifRange;
       try{
         const request=new Request(url,{targetAddressSpace:'public'});
         if(request.targetAddressSpace!=='public'){dispose(entry);return {code:'NETWORK_SECURITY_UNAVAILABLE'};}

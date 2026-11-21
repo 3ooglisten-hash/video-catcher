@@ -6,7 +6,6 @@ import {request, validateHlsSegment} from './hls-core.mjs';
 import {createHlsDecryptor, MAX_ENCRYPTED_SEGMENT_BYTES} from './hls-crypto.mjs';
 import {hlsError, normalizeHlsError} from './hls-errors.mjs';
 import {retrySegment} from './hls-retry.mjs';
-import {pathKey} from './spool.mjs';
 
 export const DEFAULT_CONCURRENCY = 4;
 export const MAX_SPOOL_SEGMENT_BYTES = 64 * 1024 * 1024;
@@ -51,14 +50,16 @@ export function planPieces(playlist, prefix = 'v', {audioOnly = false} = {}) {
   return {pieces, playlist: plan.playlist};
 }
 
-// What makes two playlists "the same video" for resuming: segment paths (no
-// query tokens), sequence numbers, durations, ranges and key methods. A reused
-// spool is additionally verified by re-reading one piece from the network.
+// Full addresses distinguish media selected by query parameters. This identity
+// is hashed by the spool; addresses and credentials are never stored in it.
 export function playlistIdentity(playlist, audio = null) {
+  const address = value => { try { const url = new URL(value); url.hash = ''; return url.href; } catch { return String(value || ''); } };
+  const key = encryption => encryption ? [encryption.method, address(encryption.url), Array.from(encryption.iv || [])] : null;
+  const init = item => item ? [address(item.url), item.range, key(item.encryption)] : null;
   const describe = list => list ? {
-    root: pathKey(list.url || ''),
-    init: list.init ? [pathKey(list.init.url), list.init.range] : null,
-    segments: list.segments.map(segment => [pathKey(segment.url), segment.sequence, Math.round(segment.duration * 1000), segment.range, segment.encryption ? 'aes' : '', segment.init ? pathKey(segment.init.url) : ''])
+    root: address(list.url),
+    init: init(list.init),
+    segments: list.segments.map(segment => [address(segment.url), segment.sequence, Math.round(segment.duration * 1000), segment.range, key(segment.encryption), init(segment.init)])
   } : null;
   return {kind: 'hls', video: describe(playlist), audio: describe(audio)};
 }
@@ -211,25 +212,26 @@ export async function fetchPiecesToSpool(pieces, {
   }
 }
 
-// After reopening a spool, re-read one already stored, unencrypted segment
-// from the server and compare bytes. A mismatch means the identity collided
-// (e.g. another video behind the same path) or the content changed: the spool
-// is reset. Network trouble skips the check rather than blocking the resume;
-// encrypted-only playlists are matched by identity alone (keys are not
-// re-requested just to verify).
+// Verify each cached rendition before reusing it. Encrypted cached data cannot
+// be compared to ciphertext, so restart it conservatively. A network failure
+// leaves the cache intact and stops this attempt, never silently trusting it.
 export async function verifySpoolReuse(pieces, {spool, fetchImpl, signal}) {
-  const probe = pieces.find(piece => !piece.isInit && !piece.encryption && spool.has(piece.spoolName));
-  if (!probe) return {checked: false, reset: false};
-  let fresh;
-  try {
-    fresh = (await request(probe.url, probe.range, MAX_SPOOL_SEGMENT_BYTES, signal, fetchImpl, 'segment')).bytes;
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    return {checked: false, reset: false};
+  signal?.throwIfAborted();
+  const cached = pieces.filter(piece => spool.has(piece.spoolName));
+  if (!cached.length || cached.some(piece => piece.encryption)) {
+    await spool.reset();
+    return {checked: false, reset: true};
   }
-  const stored = await spool.read(probe.spoolName).catch(() => null);
-  let same = !!stored && stored.length === fresh.length;
-  for (let index = 0; same && index < fresh.length; index++) if (stored[index] !== fresh[index]) same = false;
-  if (!same) await spool.reset();
-  return {checked: true, reset: !same};
+  const probes = new Map();
+  for (const piece of cached) {
+    const group = piece.spoolName.replace(/[is]\d+$/, '');
+    if (!probes.has(group) || (probes.get(group).isInit && !piece.isInit)) probes.set(group, piece);
+  }
+  for (const probe of probes.values()) {
+    const fresh = (await request(probe.url, probe.range, MAX_SPOOL_SEGMENT_BYTES, signal, fetchImpl, probe.isInit ? 'init' : 'segment')).bytes;
+    const stored = await spool.read(probe.spoolName).catch(() => null);
+    const same = !!stored && stored.length === fresh.length && fresh.every((byte, index) => byte === stored[index]);
+    if (!same) { await spool.reset(); return {checked: true, reset: true}; }
+  }
+  return {checked: true, reset: false};
 }
