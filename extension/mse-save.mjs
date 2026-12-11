@@ -3,7 +3,7 @@
 // packets of the recorded tracks into one MP4/WebM without re-encoding, and
 // hands the file to the browser as a normal download.
 import {Input,Output,BlobSource,ALL_FORMATS,EncodedPacketSink,EncodedVideoPacketSource,EncodedAudioPacketSource,
-  Mp4OutputFormat,WebMOutputFormat,BufferTarget} from './vendor/mediabunny-1.61.5.mjs';
+  Mp4OutputFormat,WebMOutputFormat,BufferTarget,AppendOnlyStreamTarget} from './vendor/mediabunny-1.61.5.mjs';
 import {fileName} from './media.mjs';
 import {ZipWriter} from './zip-stream.mjs';
 
@@ -43,7 +43,7 @@ function guard(type) {
   };
 }
 
-async function remux(inputs, format) {
+async function remux(inputs, format, full = null) {
   const allowed = format.getSupportedCodecs();
   const tracks = [];
   for (const input of inputs) for (const track of await input.getTracks()) {
@@ -54,19 +54,34 @@ async function remux(inputs, format) {
   }
   if (!tracks.some(item => item.track.type === 'video')) throw new Error('MSE_NO_VIDEO');
   let base = Infinity;
-  for (const {track} of tracks) {
-    try { const first = await new EncodedPacketSink(track).getFirstPacket(); if (first && Number.isFinite(first.timestamp)) base = Math.min(base, first.timestamp); } catch {}
+  for (const item of tracks) {
+    const sink = new EncodedPacketSink(item.track);
+    if (full?.orderShortCapture) {
+      // A timestamped link can append the last GOP before the first one.
+      // Sort independent groups while preserving decoding order within each.
+      const groups = [];
+      for await (const packet of sink.packets()) {
+        if (!groups.length || packet.type === 'key' || item.track.type === 'audio') groups.push([]);
+        groups.at(-1).push(packet);
+      }
+      groups.sort((a,b) => a[0].timestamp-b[0].timestamp);
+      item.iterator = groups.flat().values();
+      if (groups.length) base = Math.min(base,groups[0][0].timestamp);
+    } else {
+      item.iterator = sink.packets()[Symbol.asyncIterator]();
+      try { const first = await sink.getFirstPacket(); if (first && Number.isFinite(first.timestamp)) base = Math.min(base, first.timestamp); } catch {}
+    }
   }
   if (!Number.isFinite(base)) base = 0;
-  const output = new Output({format, target: new BufferTarget()});
+  const output = new Output({format, target: full?.target ?? new BufferTarget()});
   const pumps = [];
   for (const item of tracks) {
     const video = item.track.type === 'video';
     const source = video ? new EncodedVideoPacketSource(item.codec) : new EncodedAudioPacketSource(item.codec);
     if (video) output.addVideoTrack(source, format instanceof Mp4OutputFormat ? {transformationMatrix: await item.track.getTransformationMatrix()} : {});
     else output.addAudioTrack(source);
-    pumps.push({source, meta: {decoderConfig: item.decoderConfig}, accept: guard(item.track.type), count: 0, next: null,
-      iterator: new EncodedPacketSink(item.track).packets()[Symbol.asyncIterator]()});
+    pumps.push({source, meta: {decoderConfig: item.decoderConfig}, accept: guard(item.track.type), count: 0, next: null, spans:full ? [] : null,
+      iterator: item.iterator});
   }
   const advance = async pump => {
     for (;;) {
@@ -86,10 +101,19 @@ async function remux(inputs, format) {
     while (pumps.some(pump => pump.next)) {
       const pump = pumps.filter(p => p.next).reduce((a, b) => a.next.timestamp <= b.next.timestamp ? a : b);
       await pump.source.add(pump.next, pump.meta);
+      pump.spans?.push([pump.next.timestamp, pump.next.duration]);
       pump.count++;
       await advance(pump);
     }
     if (pumps.some(pump => !pump.count)) throw new Error('MSE_TRACK_EMPTY');
+    if (full) for (const pump of pumps) {
+      let end = 0;
+      for (const [start,length] of pump.spans.sort((a,b) => a[0]-b[0])) {
+        if (!Number.isFinite(start+length) || start-end > 0.2) throw Error('트랙 중간에 빠진 구간이 있습니다.');
+        end = Math.max(end,start+length);
+      }
+      if (Math.abs(end-full.duration) > 0.25) throw Error('전체 영상 길이와 저장된 트랙 길이가 다릅니다.');
+    }
     await output.finalize();
     return output.target.buffer;
   } catch (error) {
@@ -97,6 +121,50 @@ async function remux(inputs, format) {
     for (const pump of pumps) await pump.iterator.return?.().catch(() => {});
     throw error;
   }
+}
+
+export async function saveFullCapture(tracks, title, duration) {
+  if (!Number.isFinite(duration) || duration <= 0) throw Error('영상 길이가 유효하지 않습니다.');
+  const inputs = [], parts = [];
+  let bytes = 0;
+  try {
+    for (const track of tracks) {
+      const url = new URL(track.url);
+      if (url.protocol !== 'blob:' || url.origin !== location.origin) throw Error('원본 프레임의 트랙을 찾을 수 없습니다.');
+      const response = await fetch(url);
+      if (!response.ok) throw Error('수집한 트랙을 읽을 수 없습니다.');
+      const blob = await response.blob();
+      bytes += blob.size;
+      inputs.push(new Input({source:new BlobSource(blob), formats:ALL_FORMATS}));
+    }
+    const target = new AppendOnlyStreamTarget(new WritableStream({write(chunk) { parts.push(new Blob([chunk])); }}));
+    await remux(inputs,new Mp4OutputFormat({fastStart:'fragmented'}),{target,duration,
+      orderShortCapture:duration<=180 && bytes<=32*1024**2});
+    download(new Blob(parts,{type:'video/mp4'}),fileName(title,'','','mp4'));
+  } finally { for (const input of inputs) input.dispose(); }
+}
+
+export async function saveParallelCapture(groups,title,duration) {
+  const {joinTrackParts}=await import('./mse-join.mjs');
+  const tracks=[];
+  try {
+    if (groups.length!==3 || !groups[0]?.length || groups[0].length>2 ||
+        !groups.every(g=>g.length===groups[0].length)) throw Error('트랙 구성이 다릅니다.');
+    for (const {mime} of groups[0]) {
+      const blobs=[];
+      for (const group of groups) {
+        const matches=group.filter(t=>t.mime===mime);
+        if (matches.length!==1) throw Error('트랙 구성이 다릅니다.');
+        const url=new URL(matches[0].url);
+        if (url.protocol!=='blob:' || url.origin!==location.origin) throw Error('트랙 출처가 다릅니다.');
+        const response=await fetch(url);
+        if (!response.ok) throw Error('트랙을 읽지 못했습니다.');
+        blobs.push(await response.blob());
+      }
+      tracks.push({mime,url:URL.createObjectURL(await joinTrackParts(blobs))});
+    }
+    await saveFullCapture(tracks,title,duration);
+  } finally { for (const track of tracks) URL.revokeObjectURL(track.url); }
 }
 
 export async function saveCapture(tracks, title, {rawOnly = false} = {}) {
