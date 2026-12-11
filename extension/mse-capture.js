@@ -158,7 +158,164 @@
   addEventListener('encrypted', () => { pageEncrypted = true; }, true);
 
   const exported = new Set();
+  const readers = new Map();
+  // Independent players fetch overlapping thirds. The save module checks
+  // original encoded payloads at both joins before accepting their output.
+  function startRangePlayers(video) {
+    if (window !== top || location.origin !== 'https://yasyadong04.tv' || location.pathname !== '/' ||
+        navigator.connection?.saveData || video.duration < 180 || new URLSearchParams(location.search).get('_Action') !== 'items' ||
+        document.querySelectorAll('video').length !== 1) return [];
+    const lanes = [];
+    try {
+      for (const index of [1,2]) {
+        const frame = document.createElement('iframe');
+        frame.hidden = true;
+        frame.setAttribute('sandbox','allow-scripts allow-same-origin');
+        frame.allow = "autoplay 'none'";
+        frame.src = location.href;
+        document.body.append(frame);
+        const start = video.duration*index/3-8, stop = Math.min(video.duration,video.duration*(index+1)/3+8);
+        lanes.push({frame, start, stop, end:start, changed:performance.now(), id:0, tracks:null});
+      }
+    } catch { /* Embedding may be restricted. Continue with the original player. */ }
+    if (lanes.length === 2) return lanes;
+    for (const lane of lanes) lane.frame.remove();
+    return [];
+  }
+  function stopRangePlayers(reader) {
+    for (const lane of reader.lanes) lane.frame.remove();
+    reader.lanes = [];
+    reader.stop = reader.duration;
+  }
+  function pollRangePlayers(reader) {
+    for (const lane of reader.lanes) {
+      if (lane.tracks) continue;
+      try {
+        const doc = lane.frame.contentDocument;
+        const player = doc?.querySelector('video'), peer = lane.frame.contentWindow?.[KEY];
+        if (!lane.frame.isConnected || performance.now()-lane.changed > 20000 || player?.error || player?.mediaKeys ||
+            (doc && doc.URL !== 'about:blank' && doc.URL !== location.href)) {
+          stopRangePlayers(reader); return;
+        }
+        if (!peer || !player?.buffered.length || !Number.isFinite(player.duration)) continue;
+        if (Math.abs(player.duration-reader.duration) > 0.25 || doc.querySelectorAll('video').length !== 1) {
+          stopRangePlayers(reader); return;
+        }
+        const action = lane.id ? 'poll' : 'start';
+        if (!lane.id) {
+          lane.id = peer.list().find(c=>peer.recordableUrl(c.id) === player.currentSrc)?.id;
+          if (!lane.id) continue;
+        }
+        const result = peer.readAhead(lane.id, reader.token, action, {start:lane.start,stop:lane.stop});
+        if (result.tracks) { lane.tracks = result.tracks; lane.end = lane.stop; }
+        else if (result.end > lane.end) { lane.end=result.end; lane.changed=performance.now(); }
+      } catch { stopRangePlayers(reader); return; }
+    }
+  }
+  function dropReader(id) {
+    const reader = readers.get(id);
+    if (reader) {
+      clearTimeout(reader.timer);
+      clearTimeout(reader.seekTimer);
+      reader.events.abort();
+      stopRangePlayers(reader);
+    }
+    readers.delete(id);
+  }
+  function advanceBuffer(video, capture, reader, minimumAdvance) {
+    if (!video.paused || video.mediaKeys || pageEncrypted || capture.encrypted || capture.truncated) return;
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= reader.end + 0.1) reader.end = Math.max(reader.end, video.buffered.end(i));
+    }
+    // Let the player finish a burst of appends. Leave enough free space for
+    // its ordinary forward buffer until the save tab drains the next batch.
+    const next = reader.end - 0.5;
+    if (!video.seeking && capture.bytes < 64 * 1024 ** 2 && reader.stop - reader.end > 0.12 &&
+        next > video.currentTime + minimumAdvance) video.currentTime = next;
+  }
   const api = Object.freeze({
+    // Each poll consumes only complete, already-appended batches. Blob parts
+    // let Chromium spool large tracks without retaining every JS byte array.
+    readAhead(id, token, action, range) {
+      const capture = captures.get(id);
+      const video = capture && [...document.querySelectorAll('video')].find(v => v.currentSrc === capture.url);
+      let reader = readers.get(id);
+      if (reader && reader.token !== token) throw Error('이미 같은 영상을 수집하고 있습니다.');
+      if (action === 'cancel') { dropReader(id); return; }
+      if (action === 'single' && reader) { stopRangePlayers(reader); return; }
+      if (!video || capture.truncated || capture.encrypted || pageEncrypted || video.mediaKeys)
+        throw Error('수집할 수 없습니다. 페이지를 새로고침하고 영상을 처음부터 다시 감지해 주세요.');
+      if (!Number.isFinite(video.duration) || video.duration <= 0) throw Error('전체 길이를 확인할 수 없습니다.');
+      if (!reader) {
+        const needsStart = video.buffered.length && video.buffered.start(0) > 0.2;
+        if (action !== 'start' || !video.buffered.length || (needsStart && video.duration > 180))
+          throw Error('영상 시작 구간이 필요합니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.');
+        const start = range?.start ?? 0, stop = range?.stop ?? video.duration;
+        if (!Number.isFinite(start+stop) || start<0 || stop<=start || stop>video.duration+0.25) throw Error('잘못된 수집 범위입니다.');
+        reader = {token, duration: video.duration, end:start, stop, tracks:new Map(), bytes:0, timer:0, seekTimer:0, events:new AbortController(), lanes:[]};
+        readers.set(id, reader);
+        video.pause();
+        if (!range && needsStart) video.currentTime = 0;
+        if (range) { api.clear(id); video.currentTime = start; }
+        else {
+          reader.lanes = startRangePlayers(video);
+          if (reader.lanes.length) reader.stop = reader.duration/3+8;
+        }
+        const scheduleAdvance = () => {
+          if (reader.seekTimer) return;
+          reader.seekTimer = setTimeout(() => {
+            reader.seekTimer = 0;
+            advanceBuffer(video, capture, reader, 8);
+          }, 25);
+        };
+        for (const buffer of capture.source.sourceBuffers)
+          buffer.addEventListener('updateend', scheduleAdvance, {signal:reader.events.signal});
+      }
+      clearTimeout(reader.timer);
+      reader.timer = setTimeout(() => dropReader(id), 180000);
+      if (!video.paused || Math.abs(video.duration-reader.duration) > 0.25)
+        throw Error('수집 중 영상이나 재생 상태가 변경되었습니다.');
+      advanceBuffer(video, capture, reader, 0.05);
+      pollRangePlayers(reader);
+      const done = reader.stop - reader.end <= 0.12 && reader.lanes.every(lane=>lane.tracks);
+      if (capture.bytes >= 8 * 1024 ** 2 || done) {
+        for (const track of capture.tracks) {
+          if (!track.generations.length) continue;
+          const [gen] = track.generations;
+          if (track.generations.length !== 1 || !gen.init) throw Error('트랙 구성이 변경되었습니다. 화질을 고정한 뒤 다시 시도해 주세요.');
+          let dest = reader.tracks.get(track);
+          if (!dest) {
+            dest = {gen, parts:[new Blob([gen.init])], mime:gen.mime};
+            reader.tracks.set(track, dest);
+          }
+          if (dest.gen !== gen) throw Error('재생 기록이 초기화되었습니다.');
+          if (!gen.chunks.length) continue;
+          const blob = new Blob(gen.chunks);
+          dest.parts.push(blob);
+          reader.bytes += blob.size;
+          track.bytes -= blob.size; capture.bytes -= blob.size; total -= blob.size;
+          gen.bytes -= blob.size; gen.chunks = [];
+        }
+      }
+      if (done) {
+        const tracks = [...reader.tracks.values()].map(track => {
+          const blob = new Blob(track.parts);
+          const url = URL.createObjectURL(blob);
+          exported.add(url);
+          setTimeout(() => api.release([url]), 15 * 60 * 1000);
+          return {url, mime:track.mime};
+        });
+        if (reader.lanes.length) return {groups:[tracks,...reader.lanes.map(lane=>lane.tracks)], duration:reader.duration};
+        dropReader(id);
+        return {tracks, duration:reader.duration};
+      }
+      const covered = Math.min(reader.stop,reader.end) + reader.lanes.reduce((sum,lane)=>sum+Math.max(0,Math.min(lane.end,lane.stop)-lane.start-16),0);
+      return {end:Math.min(covered,reader.duration), duration:reader.duration, bytes:reader.bytes, helpers:reader.lanes.length};
+    },
+    recordableUrl(id) {
+      const capture = captures.get(id);
+      return capture && !capture.encrypted && !pageEncrypted ? capture.url : '';
+    },
     list() {
       return [...captures.values()].filter(capture => capture.bytes > 0).map(capture => {
         let duration = 0;
