@@ -2,6 +2,7 @@
 // appended media is recorded by mse-capture.js; saving remuxes it in the page.
 import {$} from '../ui/dom.mjs';
 import {formatBytes} from '../media.mjs';
+import {offerPlaybackRecording} from '../playback-recording.mjs';
 
 function describe(capture) {
   const kinds = capture.tracks.map(track => {
@@ -15,7 +16,7 @@ function describe(capture) {
 
 function warning(capture) {
   if (capture.encrypted) return 'DRM 보호 영상 · 저장 불가';
-  const notes = ['재생하며 수집된 부분만 저장됩니다'];
+  const notes = ['‘재생한 구간 저장’은 지금까지 수집된 부분을 저장합니다'];
   if (capture.truncated) notes.push('기록 한도(256MiB)에 도달해 이후 기록이 빠졌습니다');
   if (capture.tracks.some(track => track.generations > 1)) notes.push('화질 변경 구간은 합치지 않고 ZIP 안에 각각 보관합니다');
   return notes.join(' · ');
@@ -50,7 +51,7 @@ export class MsePanel {
     if (note) text.append(Object.assign(document.createElement('small'), {className: 'mse-warning', textContent: note}));
     const status = Object.assign(document.createElement('span'), {className: 'queue-status',
       textContent: capture.encrypted ? '저장 불가' : capture.active ? '기록 중' : '기록 끝'});
-    const save = Object.assign(document.createElement('button'), {type: 'button', className: 'text-button', textContent: '저장'});
+    const save = Object.assign(document.createElement('button'), {type: 'button', className: 'text-button', textContent: '재생한 구간 저장'});
     save.disabled = capture.encrypted;
     save.addEventListener('click', () => this.save(capture, save));
     const clear = Object.assign(document.createElement('button'), {type: 'button', className: 'text-button', textContent: '기록 지우기'});
@@ -67,6 +68,34 @@ export class MsePanel {
       finally { this.busy = false; clear.disabled = false; await this.update(true); }
     });
     row.append(text, status, save, clear);
+    if (!capture.encrypted && capture.documentId && capture.duration > 0) {
+      const fast = Object.assign(document.createElement('button'), {type:'button', className:'text-button', textContent:'전체 MP4 다운로드'});
+      fast.onclick = async () => {
+        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id});
+        fast.disabled = true;
+        try {
+          await chrome.tabs.create({url:chrome.runtime.getURL('fast-mse.html') + '#' + params, active:false});
+          this.controller.setStatus('전체 MP4 수집을 시작했습니다. 새 작업 탭에서 진행률과 결과를 확인하세요.');
+        } catch (error) {
+          fast.disabled = false;
+          this.controller.setStatus(error.message, true);
+        }
+      };
+      row.insertBefore(fast, save);
+      const full = Object.assign(document.createElement('button'), {type: 'button', className: 'text-button', textContent: '처음부터 녹화'});
+      full.onclick = async () => {
+        try {
+          const target = {tabId: this.controller.tab.id, documentIds: [capture.documentId]};
+          const [source] = await chrome.scripting.executeScript({target, world: 'MAIN',
+            func: id => globalThis.__videoCatcherMSE?.recordableUrl?.(id), args: [capture.id]});
+          if (!source?.result?.startsWith('blob:')) throw new Error('현재 재생 중인 영상을 확인해 주세요.');
+          const [panel] = await chrome.scripting.executeScript({target, func: offerPlaybackRecording, args: [source.result]});
+          if (panel.result === 'ready') window.close();
+          else this.controller.setStatus(panel.result, true);
+        } catch (error) { this.controller.setStatus(error.message, true); }
+      };
+      row.append(full);
+    }
     return row;
   }
 
