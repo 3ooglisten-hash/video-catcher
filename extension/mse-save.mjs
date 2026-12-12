@@ -29,10 +29,13 @@ function extensionOf(mime) {
 // Packets arrive in append order. Seeking back re-appends media already seen;
 // skip from such a key frame until the timeline moves past what was written.
 function guard(type) {
-  let end = -Infinity, skipping = false;
+  let end = -Infinity, skipping = false, lastAudio = -Infinity;
   return packet => {
     if (type === 'audio') {
-      if (packet.timestamp < end - AUDIO_OVERLAP) return null;
+      // A seek may repeat the last audio frames. Moving those packets to
+      // the current end would shift every subsequent frame forward.
+      if (packet.timestamp <= lastAudio || packet.timestamp < end - AUDIO_OVERLAP) return null;
+      lastAudio = packet.timestamp;
       if (packet.timestamp < end) packet = packet.clone({timestamp: end});
     } else {
       if (packet.type === 'key') skipping = packet.timestamp < end - VIDEO_EPSILON;
@@ -80,7 +83,7 @@ async function remux(inputs, format, full = null) {
     const source = video ? new EncodedVideoPacketSource(item.codec) : new EncodedAudioPacketSource(item.codec);
     if (video) output.addVideoTrack(source, format instanceof Mp4OutputFormat ? {transformationMatrix: await item.track.getTransformationMatrix()} : {});
     else output.addAudioTrack(source);
-    pumps.push({source, meta: {decoderConfig: item.decoderConfig}, accept: guard(item.track.type), count: 0, next: null, spans:full ? [] : null,
+    pumps.push({type:item.track.type, source, meta: {decoderConfig: item.decoderConfig}, accept: guard(item.track.type), count: 0, next: null, spans:full ? [] : null,
       iterator: item.iterator});
   }
   const advance = async pump => {
@@ -112,7 +115,7 @@ async function remux(inputs, format, full = null) {
         if (!Number.isFinite(start+length) || start-end > 0.2) throw Error('트랙 중간에 빠진 구간이 있습니다.');
         end = Math.max(end,start+length);
       }
-      if (Math.abs(end-full.duration) > 0.25) throw Error('전체 영상 길이와 저장된 트랙 길이가 다릅니다.');
+      full.ends.push({type:pump.type,end});
     }
     await output.finalize();
     return output.target.buffer;
@@ -123,7 +126,19 @@ async function remux(inputs, format, full = null) {
   }
 }
 
-export async function saveFullCapture(tracks, title, duration) {
+// Keep only the finalized output in the source document's isolated world.
+// No media bytes or page-controlled download URLs cross the scripting boundary.
+const pending = new Map();
+export function resolveCapture(key, save) {
+  const item = pending.get(key);
+  if (!item) return false;
+  if (save) download(item.blob,item.name);
+  clearTimeout(item.timer);
+  pending.delete(key);
+  return true;
+}
+
+export async function saveFullCapture(tracks, title, duration, allowRecovery = true) {
   if (!Number.isFinite(duration) || duration <= 0) throw Error('영상 길이가 유효하지 않습니다.');
   const inputs = [], parts = [];
   let bytes = 0;
@@ -138,9 +153,19 @@ export async function saveFullCapture(tracks, title, duration) {
       inputs.push(new Input({source:new BlobSource(blob), formats:ALL_FORMATS}));
     }
     const target = new AppendOnlyStreamTarget(new WritableStream({write(chunk) { parts.push(new Blob([chunk])); }}));
-    await remux(inputs,new Mp4OutputFormat({fastStart:'fragmented'}),{target,duration,
+    const ends = [];
+    await remux(inputs,new Mp4OutputFormat({fastStart:'fragmented'}),{target,duration,ends,
       orderShortCapture:duration<=180 && bytes<=32*1024**2});
-    download(new Blob(parts,{type:'video/mp4'}),fileName(title,'','','mp4'));
+    const blob = new Blob(parts,{type:'video/mp4'});
+    if (ends.some(({end}) => Math.abs(end-duration) > 0.25)) {
+      // A failed parallel join must still retry with the original player.
+      if (!allowRecovery) throw Error('병렬 수집 트랙 길이가 다릅니다.');
+      const key = crypto.randomUUID();
+      const timer = setTimeout(() => resolveCapture(key,false), 600000);
+      pending.set(key,{blob,name:'수집본_'+fileName(title,'','','mp4'),timer});
+      return {key,ends};
+    }
+    download(blob,fileName(title,'','','mp4'));
   } finally { for (const input of inputs) input.dispose(); }
 }
 
@@ -148,7 +173,7 @@ export async function saveParallelCapture(groups,title,duration) {
   const {joinTrackParts}=await import('./mse-join.mjs');
   const tracks=[];
   try {
-    if (groups.length!==3 || !groups[0]?.length || groups[0].length>2 ||
+    if (groups.length<3 || groups.length>6 || !groups[0]?.length || groups[0].length>2 ||
         !groups.every(g=>g.length===groups[0].length)) throw Error('트랙 구성이 다릅니다.');
     for (const {mime} of groups[0]) {
       const blobs=[];
@@ -163,7 +188,7 @@ export async function saveParallelCapture(groups,title,duration) {
       }
       tracks.push({mime,url:URL.createObjectURL(await joinTrackParts(blobs))});
     }
-    await saveFullCapture(tracks,title,duration);
+    await saveFullCapture(tracks,title,duration,false);
   } finally { for (const track of tracks) URL.revokeObjectURL(track.url); }
 }
 
