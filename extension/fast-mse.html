@@ -23,7 +23,14 @@
         <div><dt>수집 방식</dt><dd id="mode">확인 중</dd></div>
         <div><dt>수집 분량 / 전체 길이</dt><dd id="coverage">—</dd></div>
         <div><dt>경과 시간</dt><dd id="elapsed">00:00:00</dd></div>
+        <div><dt>수집 속도</dt><dd id="rate">측정 중</dd></div>
+        <div><dt>예상 남은 시간 · 수집</dt><dd id="eta">계산 중</dd></div>
+        <div><dt>동시 수집</dt><dd id="active">—</dd></div>
       </dl>
+      <div id="strategy" hidden>
+        <span id="policy"></span>
+        <button type="button" id="legacy">기존 방식으로 전환</button>
+      </div>
       <div class="outcome">
         <p id="status" role="status">원본 탭에 연결하고 있어요.</p>
         <button id="recover" type="button" class="primary" hidden>수집본 저장</button>

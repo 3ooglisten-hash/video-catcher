@@ -36,3 +36,13 @@
 :is([data-state="review"],[data-state="saved"]) progress { visibility: hidden; }
 [data-state="review"] .outcome { flex-wrap: wrap; justify-content: flex-start; gap: 12px; }
 [data-state="review"] #status { flex-basis: 100%; }
+.transfer dl { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 24px 10px; }
+.transfer dl div:nth-child(3n) { text-align: right; }
+#strategy { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 8px 12px; margin: -6px 0 18px; background: var(--accent-soft); border-radius: 12px; color: var(--accent-ink); font-size: 14px; font-weight: 600; }
+#legacy { min-height: 36px; font-size: 14px; padding: 0 10px; background: var(--surface); }
+@media (max-width: 580px) {
+  .transfer main { padding-top: 24px; }
+  .transfer dl { grid-template-columns: 1fr; gap: 12px; }
+  .transfer dd { font-size: 14px; }
+  #strategy { gap: 6px; }
+}
