@@ -159,33 +159,107 @@
 
   const exported = new Set();
   const readers = new Map();
-  // Independent players fetch overlapping thirds. The save module checks
-  // original encoded payloads at both joins before accepting their output.
+  // Keep the original thirds as recovery boundaries. Each third can lend
+  // its uncollected tail to one helper, with 8s on either side of a join.
+  function createLane(start, stop, retries=0) {
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.setAttribute('sandbox','allow-scripts allow-same-origin');
+    frame.allow = "autoplay 'none'";
+    frame.src = location.href;
+    document.body.append(frame);
+    return {frame,start,stop,end:start,changed:performance.now(),id:0,tracks:null,bytes:0,retries};
+  }
   function startRangePlayers(video) {
     if (window !== top || !['https://yasyadong04.tv', 'https://yasyadong05.tv'].includes(location.origin) || location.pathname !== '/' ||
         navigator.connection?.saveData || video.duration < 180 || new URLSearchParams(location.search).get('_Action') !== 'items' ||
         document.querySelectorAll('video').length !== 1) return [];
     const lanes = [];
     try {
-      for (const index of [1,2]) {
-        const frame = document.createElement('iframe');
-        frame.hidden = true;
-        frame.setAttribute('sandbox','allow-scripts allow-same-origin');
-        frame.allow = "autoplay 'none'";
-        frame.src = location.href;
-        document.body.append(frame);
-        const start = video.duration*index/3-8, stop = Math.min(video.duration,video.duration*(index+1)/3+8);
-        lanes.push({frame, start, stop, end:start, changed:performance.now(), id:0, tracks:null});
-      }
-    } catch { /* Embedding may be restricted. Continue with the original player. */ }
-    if (lanes.length === 2) return lanes;
-    for (const lane of lanes) lane.frame.remove();
-    return [];
+      for (const i of [1,2]) lanes.push(createLane(video.duration*i/3-8, Math.min(video.duration,video.duration*(i+1)/3+8)));
+      return lanes;
+    } catch {
+      for (const lane of lanes) lane.frame.remove();
+      return [];
+    }
   }
   function stopRangePlayers(reader) {
     for (const lane of reader.lanes) lane.frame.remove();
     reader.lanes = [];
     reader.stop = reader.duration;
+    reader.adaptive = false;
+  }
+  function restartLane(reader,lane) {
+    lane.frame.remove();
+    Object.assign(lane,createLane(lane.start,lane.stop,lane.retries+1));
+    reader.retries++;
+    reader.sample = null;
+  }
+  function undoSplit(reader,extra) {
+    const parent = extra.parent;
+    parent.stop = extra.stop;
+    extra.frame.remove();
+    reader.lanes.splice(reader.lanes.indexOf(extra),1);
+    // A completed child has already released its reader. Reopen just that
+    // third when switching modes, never discard the other intact thirds.
+    if (parent !== reader && parent.tracks) restartLane(reader,parent);
+    reader.sample = reader.trial = null;
+  }
+  function legacy(reader) {
+    reader.adaptive = false;
+    try {
+      for (const lane of [...reader.lanes]) if (lane.parent) undoSplit(reader,lane);
+    } catch { stopRangePlayers(reader); }
+  }
+  function covered(reader) {
+    return Math.min(reader.stop,reader.end) + reader.lanes.reduce((sum,lane)=>
+      sum+Math.max(0,Math.min(lane.end,lane.stop)-lane.start-16),0);
+  }
+  function tune(reader) {
+    if (!reader.adaptive || !reader.lanes.length || reader.retriedJoin) return;
+    const now=performance.now(), end=covered(reader);
+    if (now < reader.warmUntil) return;
+    if (!reader.sample) { reader.sample={now,end}; return; }
+    const elapsed=now-reader.sample.now;
+    if (elapsed<6000) return;
+    // Compare useful media seconds per second, not bytes (quality and
+    // duplicate overlap would bias that measurement). Allow startup time.
+    const speed=1000*(end-reader.sample.end)/elapsed;
+    reader.sample={now,end};
+    if (reader.trial) {
+      const {lane,baseline}=reader.trial;
+      if (speed < baseline*1.05 && !lane.tracks && !lane.parent.tracks) {
+        undoSplit(reader,lane);
+        reader.ceiling=reader.lanes.length;
+        reader.best=baseline;
+        return;
+      }
+      reader.trial=null;
+    }
+    if (!speed || reader.lanes.some(l=>!l.id || l.tracks)) return;
+    if (reader.best && speed < reader.best*0.72) {
+      const extra=reader.lanes.findLast(l=>l.parent && !l.parent.tracks && l.stop-l.end>60);
+      if (extra) {
+        undoSplit(reader,extra);
+        reader.ceiling=reader.lanes.length;
+        reader.best=0;
+        return;
+      }
+    }
+    reader.best=speed;
+    if (reader.lanes.length>=reader.ceiling || end>reader.duration*0.7) return;
+    const candidates=[reader,...reader.lanes].filter(l=>!l.parent && l.stop-l.end>110 &&
+      !reader.lanes.some(extra=>extra.parent===l));
+    const parent=candidates.sort((a,b)=>(b.stop-b.end)-(a.stop-a.end))[0];
+    if (!parent) return;
+    const middle=(parent.end+parent.stop)/2;
+    const lane=createLane(middle-8,parent.stop);
+    lane.parent=parent;
+    parent.stop=middle+8;
+    reader.lanes.splice(reader.lanes.indexOf(parent)+1,0,lane);
+    reader.trial={lane,baseline:speed};
+    reader.sample=null;
+    reader.warmUntil=now+2000;
   }
   function pollRangePlayers(reader) {
     for (const lane of reader.lanes) {
@@ -193,10 +267,10 @@
       try {
         const doc = lane.frame.contentDocument;
         const player = doc?.querySelector('video'), peer = lane.frame.contentWindow?.[KEY];
-        if (!lane.frame.isConnected || performance.now()-lane.changed > 20000 || player?.error || player?.mediaKeys ||
-            (doc && doc.URL !== 'about:blank' && doc.URL !== location.href)) {
+        if (player?.mediaKeys || (doc && doc.URL !== 'about:blank' && doc.URL !== location.href)) {
           stopRangePlayers(reader); return;
         }
+        if (!lane.frame.isConnected || performance.now()-lane.changed > 20000 || player?.error) throw Error('stalled');
         if (!peer || !player?.buffered.length || !Number.isFinite(player.duration)) continue;
         if (Math.abs(player.duration-reader.duration) > 0.25 || doc.querySelectorAll('video').length !== 1) {
           stopRangePlayers(reader); return;
@@ -207,10 +281,22 @@
           if (!lane.id) continue;
         }
         const result = peer.readAhead(lane.id, reader.token, action, {start:lane.start,stop:lane.stop});
+        lane.bytes=result.bytes || 0;
         if (result.tracks) { lane.tracks = result.tracks; lane.end = lane.stop; }
         else if (result.end > lane.end) { lane.end=result.end; lane.changed=performance.now(); }
-      } catch { stopRangePlayers(reader); return; }
+      } catch {
+        try {
+          if (lane.retries<1) restartLane(reader,lane);
+          else if (reader.lanes.length>2) {
+            legacy(reader);
+            if (!lane.parent && reader.lanes.includes(lane)) restartLane(reader,lane);
+          }
+          else stopRangePlayers(reader);
+        } catch { stopRangePlayers(reader); }
+        return;
+      }
     }
+    try { tune(reader); } catch { legacy(reader); }
   }
   function dropReader(id) {
     const reader = readers.get(id);
@@ -241,23 +327,31 @@
       let reader = readers.get(id);
       if (reader && reader.token !== token) throw Error('이미 같은 영상을 수집하고 있습니다.');
       if (action === 'cancel') { dropReader(id); return; }
+      if (reader && typeof action==='string' && /^retry:[1-5]$/.test(action)) {
+        const failed=reader.lanes[Number(action.slice(6))-1];
+        if (!failed?.tracks || failed.retries || reader.retriedJoin) return false;
+        reader.retriedJoin=true;
+        try { restartLane(reader,failed); return true; }
+        catch { stopRangePlayers(reader); return false; }
+      }
+      if (action === 'legacy' && reader) { legacy(reader); return; }
       if (action === 'single' && reader) { stopRangePlayers(reader); return; }
       if (!video || capture.truncated || capture.encrypted || pageEncrypted || video.mediaKeys)
         throw Error('수집할 수 없습니다. 페이지를 새로고침하고 영상을 처음부터 다시 감지해 주세요.');
       if (!Number.isFinite(video.duration) || video.duration <= 0) throw Error('전체 길이를 확인할 수 없습니다.');
       if (!reader) {
         const needsStart = video.buffered.length && video.buffered.start(0) > 0.2;
-        if (action !== 'start' || !video.buffered.length || (needsStart && video.duration > 180))
+        if (!['start','classic','solo'].includes(action) || !video.buffered.length || (needsStart && video.duration > 180))
           throw Error('영상 시작 구간이 필요합니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.');
         const start = range?.start ?? 0, stop = range?.stop ?? video.duration;
         if (!Number.isFinite(start+stop) || start<0 || stop<=start || stop>video.duration+0.25) throw Error('잘못된 수집 범위입니다.');
-        reader = {token, duration: video.duration, end:start, stop, tracks:new Map(), bytes:0, timer:0, events:new AbortController(), lanes:[]};
+        reader = {token, child:!!range, adaptive:!range && action==='start', retries:0, ceiling:5, duration: video.duration, end:start, stop, tracks:new Map(), bytes:0, timer:0, events:new AbortController(), lanes:[]};
         readers.set(id, reader);
         video.pause();
         if (!range && needsStart) video.currentTime = 0;
         if (range) { api.clear(id); video.currentTime = start; }
         else {
-          reader.lanes = startRangePlayers(video);
+          reader.lanes = action==='solo' ? [] : startRangePlayers(video);
           if (reader.lanes.length) reader.stop = reader.duration/3+8;
         }
         // Background tabs can throttle timers. Advance only after both
@@ -271,6 +365,8 @@
         for (const buffer of capture.source.sourceBuffers)
           buffer.addEventListener('updateend', onBuffered, options);
       }
+      if (reader.child && range && Number.isFinite(range.stop) && range.stop>range.start && range.stop<=reader.duration+0.25)
+        reader.stop=range.stop;
       clearTimeout(reader.timer);
       reader.timer = setTimeout(() => dropReader(id), 180000);
       if (!video.paused || Math.abs(video.duration-reader.duration) > 0.25)
@@ -307,10 +403,12 @@
         });
         if (reader.lanes.length) return {groups:[tracks,...reader.lanes.map(lane=>lane.tracks)], duration:reader.duration};
         dropReader(id);
-        return {tracks, duration:reader.duration};
+        return {tracks, duration:reader.duration, bytes:reader.bytes};
       }
-      const covered = Math.min(reader.stop,reader.end) + reader.lanes.reduce((sum,lane)=>sum+Math.max(0,Math.min(lane.end,lane.stop)-lane.start-16),0);
-      return {end:Math.min(covered,reader.duration), duration:reader.duration, bytes:reader.bytes, helpers:reader.lanes.length};
+      const active=Number(reader.end < reader.stop-0.12)+reader.lanes.filter(l=>!l.tracks).length;
+      return {end:Math.min(covered(reader),reader.duration), duration:reader.duration,
+        bytes:reader.bytes+capture.bytes+reader.lanes.reduce((n,l)=>n+l.bytes,0),
+        helpers:reader.lanes.length, active, retries:reader.retries, adaptive:reader.adaptive};
     },
     recordableUrl(id) {
       const capture = captures.get(id);

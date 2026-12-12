@@ -452,3 +452,5 @@ main:not([data-done]) #show-settings { display: none; }
 #mse-list .text-button { padding: 6px 4px; font-size: 13px; min-height: 36px; color: var(--ink); }
 #mse-list .text-button:last-child:hover { background: var(--error-bg); color: var(--error); }
 #mse-panel .small-note { text-align: center; margin: 0; }
+.mse-policy { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; font-size: 13px; font-weight: 600; }
+.mse-policy select { width: auto; max-width: 63%; min-height: 38px; padding: 6px 10px; font-size: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-subtle); }

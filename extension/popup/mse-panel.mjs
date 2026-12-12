@@ -71,7 +71,7 @@ export class MsePanel {
     if (!capture.encrypted && capture.documentId && capture.duration > 0) {
       const fast = Object.assign(document.createElement('button'), {type:'button', className:'primary mse-download', textContent:'전체 MP4 다운로드'});
       fast.onclick = async () => {
-        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id});
+        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id, mode:$('mse-policy')?.value || 'start'});
         fast.disabled = true;
         try {
           await chrome.tabs.create({url:chrome.runtime.getURL('fast-mse.html') + '#' + params, active:false});

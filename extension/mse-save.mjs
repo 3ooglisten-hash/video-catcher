@@ -173,7 +173,7 @@ export async function saveParallelCapture(groups,title,duration) {
   const {joinTrackParts}=await import('./mse-join.mjs');
   const tracks=[];
   try {
-    if (groups.length!==3 || !groups[0]?.length || groups[0].length>2 ||
+    if (groups.length<3 || groups.length>6 || !groups[0]?.length || groups[0].length>2 ||
         !groups.every(g=>g.length===groups[0].length)) throw Error('트랙 구성이 다릅니다.');
     for (const {mime} of groups[0]) {
       const blobs=[];
