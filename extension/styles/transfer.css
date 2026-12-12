@@ -31,3 +31,8 @@
   .transfer dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
   .transfer dd { margin: 0; }
 }
+[data-state="review"] { --tone: var(--warning); }
+[data-state="saved"] { --tone: light-dark(#007550, var(--success)); }
+:is([data-state="review"],[data-state="saved"]) progress { visibility: hidden; }
+[data-state="review"] .outcome { flex-wrap: wrap; justify-content: flex-start; gap: 12px; }
+[data-state="review"] #status { flex-basis: 100%; }
