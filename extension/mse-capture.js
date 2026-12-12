@@ -162,7 +162,7 @@
   // Independent players fetch overlapping thirds. The save module checks
   // original encoded payloads at both joins before accepting their output.
   function startRangePlayers(video) {
-    if (window !== top || location.origin !== 'https://yasyadong04.tv' || location.pathname !== '/' ||
+    if (window !== top || !['https://yasyadong04.tv', 'https://yasyadong05.tv'].includes(location.origin) || location.pathname !== '/' ||
         navigator.connection?.saveData || video.duration < 180 || new URLSearchParams(location.search).get('_Action') !== 'items' ||
         document.querySelectorAll('video').length !== 1) return [];
     const lanes = [];
@@ -216,7 +216,6 @@
     const reader = readers.get(id);
     if (reader) {
       clearTimeout(reader.timer);
-      clearTimeout(reader.seekTimer);
       reader.events.abort();
       stopRangePlayers(reader);
     }
@@ -252,7 +251,7 @@
           throw Error('영상 시작 구간이 필요합니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.');
         const start = range?.start ?? 0, stop = range?.stop ?? video.duration;
         if (!Number.isFinite(start+stop) || start<0 || stop<=start || stop>video.duration+0.25) throw Error('잘못된 수집 범위입니다.');
-        reader = {token, duration: video.duration, end:start, stop, tracks:new Map(), bytes:0, timer:0, seekTimer:0, events:new AbortController(), lanes:[]};
+        reader = {token, duration: video.duration, end:start, stop, tracks:new Map(), bytes:0, timer:0, events:new AbortController(), lanes:[]};
         readers.set(id, reader);
         video.pause();
         if (!range && needsStart) video.currentTime = 0;
@@ -261,15 +260,16 @@
           reader.lanes = startRangePlayers(video);
           if (reader.lanes.length) reader.stop = reader.duration/3+8;
         }
-        const scheduleAdvance = () => {
-          if (reader.seekTimer) return;
-          reader.seekTimer = setTimeout(() => {
-            reader.seekTimer = 0;
-            advanceBuffer(video, capture, reader, 8);
-          }, 25);
+        // Background tabs can throttle timers. Advance only after both
+        // tracks finish updating, and retry on seeked if a seek was pending.
+        const onBuffered = () => {
+          if ([...capture.source.sourceBuffers].some(buffer => buffer.updating)) return;
+          advanceBuffer(video, capture, reader, 8);
         };
+        const options = {signal:reader.events.signal};
+        video.addEventListener('seeked', onBuffered, options);
         for (const buffer of capture.source.sourceBuffers)
-          buffer.addEventListener('updateend', scheduleAdvance, {signal:reader.events.signal});
+          buffer.addEventListener('updateend', onBuffered, options);
       }
       clearTimeout(reader.timer);
       reader.timer = setTimeout(() => dropReader(id), 180000);
