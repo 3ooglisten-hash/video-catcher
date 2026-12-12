@@ -16,7 +16,7 @@ function describe(capture) {
 
 function warning(capture) {
   if (capture.encrypted) return 'DRM 보호 영상 · 저장 불가';
-  const notes = ['‘재생한 구간 저장’은 지금까지 수집된 부분을 저장합니다'];
+  const notes = [];
   if (capture.truncated) notes.push('기록 한도(256MiB)에 도달해 이후 기록이 빠졌습니다');
   if (capture.tracks.some(track => track.generations > 1)) notes.push('화질 변경 구간은 합치지 않고 ZIP 안에 각각 보관합니다');
   return notes.join(' · ');
@@ -69,7 +69,7 @@ export class MsePanel {
     });
     row.append(text, status, save, clear);
     if (!capture.encrypted && capture.documentId && capture.duration > 0) {
-      const fast = Object.assign(document.createElement('button'), {type:'button', className:'text-button', textContent:'전체 MP4 다운로드'});
+      const fast = Object.assign(document.createElement('button'), {type:'button', className:'primary mse-download', textContent:'전체 MP4 다운로드'});
       fast.onclick = async () => {
         const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id});
         fast.disabled = true;
@@ -94,7 +94,7 @@ export class MsePanel {
           else this.controller.setStatus(panel.result, true);
         } catch (error) { this.controller.setStatus(error.message, true); }
       };
-      row.append(full);
+      row.insertBefore(full, clear);
     }
     return row;
   }

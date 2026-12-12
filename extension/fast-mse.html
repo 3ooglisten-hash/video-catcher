@@ -1,5 +1,36 @@
 <!doctype html>
-<html lang="ko"><meta charset="utf-8"><title>빠른 MP4 저장 · Video Catcher</title>
-<main><h1>빠른 MP4 저장</h1><p>원본 탭을 열어 두세요. 영상은 일시정지 상태로 수집합니다.</p>
-<progress id="progress" max="100" value="0"></progress><p id="status" role="status">시작 중…</p>
-<button id="cancel">수집 취소</button></main><script type="module" src="fast-mse.mjs"></script></html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>전체 MP4 다운로드 · Video Catcher</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles/transfer.css">
+</head>
+<body class="transfer" data-state="start">
+  <main>
+    <header><img src="icons/48.png" width="32" height="32" alt="">Video Catcher</header>
+    <section aria-labelledby="phase">
+      <div class="transfer-label">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v13m-5-5 5 5 5-5M3 16v3q0 2 2 2h14q2 0 2-2v-3"/>
+        </svg>
+        전체 MP4 다운로드
+      </div>
+      <div class="readout"><h1 id="phase">영상 확인 중</h1><strong id="percent"></strong></div>
+      <progress id="progress" max="100" aria-labelledby="phase"></progress>
+      <dl>
+        <div><dt>수집 방식</dt><dd id="mode">확인 중</dd></div>
+        <div><dt>수집 분량 / 전체 길이</dt><dd id="coverage">—</dd></div>
+        <div><dt>경과 시간</dt><dd id="elapsed">00:00:00</dd></div>
+      </dl>
+      <div class="outcome">
+        <p id="status" role="status">원본 탭에 연결하고 있어요.</p>
+        <button id="cancel" type="button">수집 취소</button>
+        <button id="close" type="button" class="primary" hidden>탭 닫기</button>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="fast-mse.mjs"></script>
+</body>
+</html>
