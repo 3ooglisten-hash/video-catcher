@@ -2,6 +2,22 @@ const params = new URLSearchParams(location.hash.slice(1));
 const tabId = Number(params.get('tab')), id = Number(params.get('id'));
 const target = {tabId, documentIds:[params.get('doc')]};
 const token = crypto.randomUUID(), status = document.querySelector('#status'), cancel = document.querySelector('#cancel');
+const progress = document.querySelector('#progress');
+const started = performance.now();
+const clock = seconds => [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60]
+  .map(value => String(value).padStart(2,'0')).join(':');
+function elapsed() {
+  document.querySelector('#elapsed').textContent = clock((performance.now()-started)/1000);
+}
+const timer = setInterval(elapsed,1000);
+function stage(state, title, detail) {
+  document.body.dataset.state = state;
+  document.querySelector('#phase').textContent = title;
+  status.textContent = detail;
+  if (state === 'merge') progress.removeAttribute('value');
+  if (state === 'done') progress.value = 100;
+  document.querySelector('#percent').textContent = progress.hasAttribute('value') ? progress.value+'%' : '';
+}
 let cancelled = false, tracks = [];
 cancel.onclick = () => { cancelled = true; cancel.disabled = true; };
 async function step(action) {
@@ -15,7 +31,7 @@ async function step(action) {
 }
 try {
   const original = await chrome.tabs.get(tabId);
-  let last = -1, lastChange = performance.now(), action = 'start';
+  let previousHelpers = 0, last = -1, lastChange = performance.now(), action = 'start';
   while (!cancelled) {
     const result = await step(action);
     if (cancelled) break;
@@ -27,7 +43,8 @@ try {
       if (!tracks.length || tracks.length > 8 || !tracks.every(track => typeof track.url === 'string' && track.url.startsWith('blob:')))
         throw Error('영상 트랙을 열 수 없습니다.');
       cancel.disabled = true;
-      status.textContent = '영상·음성 구간을 검증하고 MP4로 합치는 중…';
+      document.querySelector('#mode').textContent = groups ? '3구간 병렬 수집' : '단일 구간 수집';
+      stage('merge','MP4로 합치는 중','영상과 음성의 길이 및 구간 경계를 확인하고 있어요.');
       const [save] = await chrome.scripting.executeScript({target, args:[tracks,original.title,result.duration,groups ?? null],
         func:async (tracks,title,duration,groups) => {
           try { const mod = await import(chrome.runtime.getURL('mse-save.mjs'));
@@ -40,25 +57,39 @@ try {
         await step('single');
         await chrome.scripting.executeScript({target,world:'MAIN',args:[tracks.map(t=>t.url)],func:urls=>globalThis.__videoCatcherMSE.release(urls)});
         tracks=[];
-        lastChange=performance.now(); last=-1; cancel.disabled=false;
+        previousHelpers=2; lastChange=performance.now(); last=-1; cancel.disabled=false;
         continue;
       }
       if (!save.result?.ok) throw Error(save.result?.error || 'MP4를 저장하지 못했습니다.');
-      document.querySelector('progress').value = 100;
-      status.textContent = '전체 MP4 다운로드를 요청했습니다. 브라우저 다운로드 목록에서 확인하세요.';
+      document.querySelector('#coverage').textContent = clock(result.duration)+' / '+clock(result.duration);
+      stage('done','다운로드 요청 완료','브라우저 다운로드 목록에서 파일 저장 결과를 확인하세요.');
       break;
     }
     if (!Number.isFinite(result.end)) throw Error('버퍼 위치를 확인할 수 없습니다.');
-    if (result.end > last) { last = result.end; lastChange = performance.now(); }
+    // Dropping helpers discards their progress. Measure stalls against
+    // the original player's position from this point onward.
+    const fallback = previousHelpers > 0 && !result.helpers;
+    previousHelpers = result.helpers;
+    if (fallback || result.end > last) { last = result.end; lastChange = performance.now(); }
     if (performance.now()-lastChange > 45000) throw Error('45초 동안 다음 구간을 받지 못했습니다. 원본 탭의 재생 상태를 확인해 주세요.');
     const percent = Math.min(99,Math.floor(100*result.end/result.duration));
-    document.querySelector('progress').value = percent;
-    status.textContent = '영상 수집 중 · ' + percent + '%' + (result.helpers ? ' · 다음 구간 병렬 로딩' : '');
-    await new Promise(resolve => setTimeout(resolve, 350));
+    progress.value = percent;
+    document.querySelector('#coverage').textContent = clock(result.end)+' / '+clock(result.duration);
+    document.querySelector('#mode').textContent = result.helpers ? '3구간 병렬 수집' : '단일 구간 수집';
+    if (document.body.dataset.state !== 'collect' || fallback)
+      stage('collect','영상 수집 중',fallback ? '단일 구간으로 전환했어요. 원본 탭을 열어 두세요.' : '원본 탭을 열어 두세요. 수집 중에는 재생이 일시정지됩니다.');
+    document.querySelector('#percent').textContent = percent+'%';
+    await new Promise(resolve => setTimeout(resolve, 200));
   }
-  if (cancelled) status.textContent = '수집을 취소했습니다.';
-} catch (error) { status.textContent = '저장 중단 · ' + error.message; }
+  if (cancelled) stage('cancel','수집 취소','수집을 취소했습니다. 이 탭을 닫아도 됩니다.');
+} catch (error) { stage('error','저장 중단',error.message); }
 finally {
+  clearInterval(timer);
+  elapsed();
+  cancel.hidden = true;
+  const close = document.querySelector('#close');
+  close.hidden = false;
+  close.onclick = () => window.close();
   cancel.disabled = true;
   await step('cancel').catch(() => {});
   if (tracks.length) await chrome.scripting.executeScript({target,world:'MAIN',args:[tracks.map(t=>t.url)],

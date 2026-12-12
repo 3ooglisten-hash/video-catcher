@@ -440,3 +440,15 @@ main:not([data-done]) #show-settings { display: none; }
 .compact-check { margin: 8px 0 2px; font-size: 13.5px; }
 #subtitle-field .text-button { padding-left: 0; }
 .support-details .ask-row { margin: 12px 0; }
+
+#mse-panel { background: var(--surface); padding: 18px; box-shadow: var(--shadow-sm); }
+#mse-panel h3 { font-size: 16px; }
+#mse-list li { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 6px; padding: 12px 0; }
+#mse-list .queue-name { grid-column: 1 / 3; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+#mse-list .queue-status { background: var(--accent-soft); color: var(--accent-ink); border-radius: 20px; padding: 4px 9px; justify-self: end; }
+#mse-list .mse-download { grid-column: 1 / -1; margin: 8px 0 2px; min-height: 46px; background: #195fd1; color: white; }
+#mse-list .mse-download:hover { background: #114ba9; }
+#mse-list .mse-download:disabled { opacity: .65; }
+#mse-list .text-button { padding: 6px 4px; font-size: 13px; min-height: 36px; color: var(--ink); }
+#mse-list .text-button:last-child:hover { background: var(--error-bg); color: var(--error); }
+#mse-panel .small-note { text-align: center; margin: 0; }
