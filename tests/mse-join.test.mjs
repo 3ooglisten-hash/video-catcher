@@ -20,5 +20,5 @@ test('overlapping fMP4 fragments preserve each media payload exactly once',async
 test('same timestamp and size cannot match different payload bytes',async () => {
   const damaged=Buffer.from(b);
   damaged[damaged.length-1]^=1;
-  await assert.rejects(joinTrackParts([part(a,b),part(damaged,c)]));
+  await assert.rejects(joinTrackParts([part(a,b),part(damaged,c)]),{retryGroup:1});
 });

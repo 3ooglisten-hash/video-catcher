@@ -82,3 +82,92 @@ test('range players use exact item origins, respect data saver and clean up on f
   assert.equal(start(origin,true),0);
   assert.equal(start(origin,false,179),0);
 });
+
+function adaptiveFixture(action='start') {
+  let now=0, position=5;
+  const frames=new Set(), origin='https://yasyadong05.tv';
+  const url=new URL(origin+'/?_Action=items&items_id=1');
+  const video=Object.assign(new EventTarget(), {duration:3600, buffered:{length:1,start:()=>0,end:()=>position},
+    pause(){this.paused=true;}, currentTime:0});
+  const window={};
+  const document={querySelectorAll:()=>[video],body:{append:f=>frames.add(f)},createElement(){
+    const player={currentSrc:'blob:fixture',duration:video.duration,buffered:{length:1}};
+    const frame={isConnected:true,setAttribute(){},remove(){frames.delete(this);this.isConnected=false;},
+      contentDocument:{URL:url.href,querySelector:()=>player,querySelectorAll:()=>[player]}};
+    frame.contentWindow={__videoCatcherMSE:{
+      list:()=>[{id:1}],recordableUrl:()=>player.currentSrc,
+      readAhead(id,token,action,range){
+        if(frame.failed)throw Error('interrupted');
+        frame.end=(frame.end??range.start)+frame.increment;
+        frame.range=range;
+        return {end:frame.end,bytes:100};
+      }
+    }};
+    frame.increment=1;
+    return frame;
+  }};
+  const {api,MediaSource,URL:urls}=fixture(4096,{window,top:window,location:url,document,
+    performance:{now:()=>now},URLSearchParams,AbortController,clearTimeout,navigator:{}});
+  const ms=new MediaSource();
+  ms.sourceBuffers=[];
+  video.currentSrc=urls.createObjectURL(ms);
+  ms.addSourceBuffer('video/mp4').appendBuffer(init(0));
+  const id=api.list()[0].id;
+  const call=cmd=>api.readAhead(id,'adaptive',cmd);
+  const start=call(action);
+  return {frames,start,call,tick(ms,increment){
+    position+=increment;
+    now+=ms;
+    for(const frame of frames) frame.increment=increment;
+    return call('poll');
+  }};
+}
+
+test('throughput probes grow from three to six and restore original thirds on demand',()=>{
+  const {frames,start,call,tick}=adaptiveFixture();
+  assert.equal(start.helpers,2);
+  assert.equal(tick(6000,50).helpers,3);
+  tick(2100,20);
+  assert.equal(tick(6100,55).helpers,4);
+  tick(2100,20);
+  assert.equal(tick(6100,55).helpers,5);
+  tick(2100,20);
+  assert.equal(tick(6100,55).helpers,5);
+  const ranges=[...frames].map(f=>f.range).sort((a,b)=>a.start-b.start);
+  for(let i=1;i<ranges.length;i++)assert.equal(ranges[i-1].stop-ranges[i].start,16);
+  call('legacy');
+  assert.equal(tick(100,1).helpers,2);
+  assert.deepEqual([...frames].map(f=>f.range.stop),[2408,3600]);
+  assert.equal(tick(6100,55).helpers,2);
+  call('cancel');
+  assert.equal(frames.size,0);
+});
+
+test('slow probes roll back and a failed helper alone gets one retry',()=>{
+  const {frames,tick,call}=adaptiveFixture();
+  tick(6000,60);
+  tick(2200,10);
+  assert.equal(tick(6200,15).helpers,2);
+  assert.equal(tick(6100,60).helpers,2);
+  const [failed,healthy]=frames;
+  failed.failed=true;
+  const retry=tick(500,4);
+  assert.equal(retry.retries,1);
+  assert.equal(frames.has(healthy),true);
+  assert.equal(frames.has(failed),false);
+  [...frames].find(f=>f!==healthy).failed=true;
+  assert.equal(tick(500,4).helpers,0);
+  assert.equal(frames.size,0);
+  call('cancel');
+});
+
+test('manual modes bypass adaptive scheduling',()=>{
+  for(const [mode,count] of [['classic',2],['solo',0]]){
+    const {tick,call}=adaptiveFixture(mode);
+    const result=tick(7000,55);
+    assert.equal(result.helpers,count);
+    assert.equal(result.active,count+1);
+    assert.equal(result.adaptive,false);
+    call('cancel');
+  }
+});

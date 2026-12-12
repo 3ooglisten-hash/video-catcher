@@ -84,7 +84,11 @@ export async function joinTrackParts(blobs) {
   const indexes=await Promise.all(blobs.map(fragmentIndex)), parts=[];
   let start=0;
   for (let i=1;i<indexes.length;i++) {
-    const [left,right]=await findJoin(indexes[i-1],indexes[i]);
+    const [left,right]=await findJoin(indexes[i-1],indexes[i]).catch(error=>{
+      // The right-hand player starts from a seek. Retry that boundary once.
+      error.retryGroup=i;
+      throw error;
+    });
     if (left<=start) throw mismatch();
     parts.push(blobs[i-1].slice(start,left));
     start=right;
