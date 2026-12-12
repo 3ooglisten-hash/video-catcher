@@ -7,6 +7,7 @@ const server = http.createServer((req,res) => {
   res.setHeader('content-type','text/html');
   res.end('<title>Fast save fixture</title><video muted></video>');
 });
+const mismatch = process.argv.includes('--mismatch');
 let context;
 (async () => {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -33,6 +34,18 @@ let context;
       if (!segments.length) ms.endOfStream();
     });
   },segments);
+  if (mismatch) await page.evaluate(() => {
+    // Simulate a player that reports one second beyond the encoded tracks.
+    const video = document.querySelector('video');
+    const buffered = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'buffered').get;
+    Object.defineProperties(video,{
+      duration:{get:()=>7.02},
+      buffered:{get(){
+        const ranges = buffered.call(video);
+        return {length:ranges.length,start:i=>ranges.start(i),end:i=>ranges.end(i)+(ranges.end(i)>5?1:0)};
+      }}
+    });
+  });
   const worker=context.serviceWorkers()[0], ext=worker.url().replace(/background\.js$/,'');
   const jobs = () => context.pages().filter(p=>p.url().startsWith(ext+'fast-mse.html#'));
   // A user upgrading from v1.23.4 can still have the old preference.
@@ -51,11 +64,19 @@ let context;
   },tabId);
   const downloadPromise=page.waitForEvent('download',{timeout:20000});
   await popup.getByRole('button',{name:'전체 MP4 다운로드'}).click();
+  if (mismatch) {
+    const job = jobs()[0] || await context.waitForEvent('page');
+    await job.locator('#recover').waitFor({timeout:12000});
+    assert.match(await job.locator('#status').innerText(),/영상 -.*음성 -/);
+    assert.equal(await job.locator('body').getAttribute('data-state'),'review');
+    await job.locator('#recover').click();
+  }
   const download=await downloadPromise.catch(async error=>{
     const messages=await Promise.all(jobs().map(p=>p.locator('#status').innerText()));
     throw Error(messages.join(' · ') || error.message,{cause:error});
   });
   assert.equal(await download.failure(),null);
+  assert.equal(download.suggestedFilename().startsWith('수집본_'),mismatch);
   assert.equal(await page.locator('video').evaluate(v=>v.paused),true);
   await page.locator('video').evaluate(v=>v.play());
   await page.waitForTimeout(500);

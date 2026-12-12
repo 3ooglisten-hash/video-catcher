@@ -9,7 +9,7 @@ const clock = seconds => [Math.floor(seconds/3600), Math.floor(seconds/60)%60, M
 function elapsed() {
   document.querySelector('#elapsed').textContent = clock((performance.now()-started)/1000);
 }
-const timer = setInterval(elapsed,1000);
+let timer = setInterval(elapsed,1000);
 function stage(state, title, detail) {
   document.body.dataset.state = state;
   document.querySelector('#phase').textContent = title;
@@ -17,6 +17,35 @@ function stage(state, title, detail) {
   if (state === 'merge') progress.removeAttribute('value');
   if (state === 'done') progress.value = 100;
   document.querySelector('#percent').textContent = progress.hasAttribute('value') ? progress.value+'%' : '';
+}
+async function offerRecovery({key,ends}, duration) {
+  const recover = document.querySelector('#recover');
+  cancel.textContent = '저장 안 함';
+  recover.hidden = cancel.disabled = false;
+  const shortest = Math.min(...ends.map(t => t.end));
+  document.querySelector('#coverage').textContent = clock(shortest)+' / '+clock(duration);
+  const differences = ends.map(({type,end}) => {
+    const delta = end-duration;
+    return (type==='video'?'영상':'음성')+' '+(delta>0?'+':'')+delta.toFixed(3)+'초';
+  });
+  stage('review','트랙 길이 확인', '원본 길이 대비 '+differences.join(', ')+'. 끝부분이 다를 수 있어요. 원본 탭을 열어 두고 10분 안에 저장하세요.');
+  clearInterval(timer);
+  timer = null;
+  elapsed();
+  const save = await new Promise(resolve => {
+    const timeout = setTimeout(() => resolve(null),600000);
+    function choose(value) { clearTimeout(timeout); resolve(value); }
+    recover.onclick = () => choose(true);
+    cancel.onclick = () => choose(false);
+  });
+  recover.hidden = cancel.disabled = true;
+  const [reply] = await chrome.scripting.executeScript({target,args:[key,save],func:async (key,save) => {
+    const mod = await import(chrome.runtime.getURL('mse-save.mjs'));
+    return mod.resolveCapture(key,save);
+  }});
+  if (save === null || !reply?.result) throw Error('수집본 보관 시간이 지났습니다. 다시 수집해 주세요.');
+  if (save) stage('saved','수집본 저장 요청 완료','다운로드 목록에서 수집본 파일과 끝부분을 확인하세요.');
+  else stage('cancel','저장 취소','수집본을 삭제했습니다.');
 }
 let cancelled = false, tracks = [];
 cancel.onclick = () => { cancelled = true; cancel.disabled = true; };
@@ -49,7 +78,7 @@ try {
         func:async (tracks,title,duration,groups) => {
           try { const mod = await import(chrome.runtime.getURL('mse-save.mjs'));
             if (groups) await mod.saveParallelCapture(groups,title,duration);
-            else await mod.saveFullCapture(tracks,title,duration);
+            else return {ok:true,recovery:await mod.saveFullCapture(tracks,title,duration)};
             return {ok:true}; }
           catch (error) { return {error:error.message}; }
         }});
@@ -61,6 +90,12 @@ try {
         continue;
       }
       if (!save.result?.ok) throw Error(save.result?.error || 'MP4를 저장하지 못했습니다.');
+      if (save.result.recovery) {
+        await step('cancel').catch(() => {});
+        await releaseTracks();
+        await offerRecovery(save.result.recovery,result.duration);
+        break;
+      }
       document.querySelector('#coverage').textContent = clock(result.duration)+' / '+clock(result.duration);
       stage('done','다운로드 요청 완료','브라우저 다운로드 목록에서 파일 저장 결과를 확인하세요.');
       break;
@@ -85,13 +120,17 @@ try {
 } catch (error) { stage('error','저장 중단',error.message); }
 finally {
   clearInterval(timer);
-  elapsed();
+  if (timer !== null) elapsed();
   cancel.hidden = true;
   const close = document.querySelector('#close');
   close.hidden = false;
   close.onclick = () => window.close();
   cancel.disabled = true;
   await step('cancel').catch(() => {});
+  await releaseTracks();
+}
+async function releaseTracks() {
   if (tracks.length) await chrome.scripting.executeScript({target,world:'MAIN',args:[tracks.map(t=>t.url)],
     func:urls => globalThis.__videoCatcherMSE?.release(urls)}).catch(() => {});
+  tracks = [];
 }
