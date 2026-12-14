@@ -1,3 +1,14 @@
+# 영상 담기 · Video Catcher v1.23.12
+
+## 1.23.12 · 사용 안내 및 기여 절차 개선
+- 영문·한국어 설치 안내, 보안 신고 절차, 기여 가이드와 이슈·PR 양식을 정리했습니다.
+- 설치 ZIP 다운로드 집계와 문서 링크·배포 버전 자동 검사를 추가했습니다.
+- 허가된 콘텐츠 이용 범위와 외부 자산 조건을 명시했습니다. 확장 기능과 권한은 그대로입니다.
+
+English and Korean guides, reporting templates, release download counts and CI checks. No runtime or permission changes.
+
+---
+
 # 영상 담기 · Video Catcher v1.23.11
 
 ## 1.23.11 · 자동 병렬 수집과 구간 재시도

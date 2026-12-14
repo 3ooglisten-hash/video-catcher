@@ -1,0 +1,25 @@
+name: Bug report / 오류 신고
+description: Report a reproducible problem using synthetic examples.
+body:
+  - type: markdown
+    attributes:
+      value: "Security issue? Follow [SECURITY.md](https://github.com/3ooglisten-hash/video-catcher/blob/main/SECURITY.md). 공개 신고에 실제 주소, 쿠키, 개인 정보, 원본 로그를 넣지 마세요."
+  - type: input
+    id: environment
+    attributes:
+      label: Extension version, browser version and OS / 실행 환경
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 재현 순서
+      description: Use synthetic media. Omit real URLs, tokens, cookies and personal information.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results / 기대 결과와 실제 결과
+    validations:
+      required: true

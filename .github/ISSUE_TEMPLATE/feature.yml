@@ -1,0 +1,21 @@
+name: Feature request / 기능 제안
+description: Suggest an improvement for authorized media.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is difficult today? / 현재 불편한 점
+      description: Do not include personal data or private links.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Desired behavior and how to test it / 원하는 동작과 확인 방법
+      description: Only authorized downloads are in scope. No DRM or access bypass.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and permission changes / 대안과 권한 변경
