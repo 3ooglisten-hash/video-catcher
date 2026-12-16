@@ -1,7 +1,7 @@
 import {waitForDownload} from './download-utils.mjs';
 import {queue} from './mp4-queue.mjs';
 import {smart} from './mp4-engine.mjs';
-import {diagnose,forget} from './mp4-store.mjs';
+import {diagnose,forget,recordRun,digest} from './mp4-store.mjs';
 const params = new URLSearchParams(location.hash.slice(1));
 const tabId = Number(params.get('tab')), id = Number(params.get('id'));
 const target = {tabId, documentIds:[params.get('doc')]};
@@ -15,6 +15,7 @@ const controller=new AbortController();
 const tailDelay=([15,30,45].includes(Number(params.get('delay')))?Number(params.get('delay')):15)*1000;
 let paused=false;
 pause.onclick=()=>{
+  wasPaused=true;
   paused=!paused;
   pause.textContent=paused?'이어받기':'일시정지';
   legacy.disabled=paused;
@@ -54,7 +55,12 @@ function notify(partial) {
     title:'Video Catcher',message:partial?'수집본 MP4 저장 완료 · 끝부분을 확인하세요.':'전체 MP4 저장 완료'}).catch(()=>{});
 }
 
-let fallbackKey;
+let fallbackKey,siteKey,runDuration,runWidth=3,runMode,confirmed=false,wasPaused=false;
+async function learn() {
+  if (!confirmed || wasPaused || !siteKey || !(runDuration>=180) || !['smart','start'].includes(runMode)) return;
+  const profile=(await chrome.storage.local.get(siteKey))[siteKey];
+  await chrome.storage.local.set({[siteKey]:recordRun(profile,runMode,(performance.now()-started)/1000,runDuration,runWidth)});
+}
 async function confirmLegacy(url,partial) {
   if (typeof url!=='string' || !url.startsWith('blob:')) return;
   for (let i=0;i<12;i++) {
@@ -62,6 +68,7 @@ async function confirmLegacy(url,partial) {
     if (item?.url===url) {
       await waitForDownload(item.id);
       if (fallbackKey) await forget(fallbackKey).catch(()=>{});
+      confirmed=!partial;
       notify(partial);
       return;
     }
@@ -161,19 +168,34 @@ async function step(action) {
 async function execute() {
   started=performance.now();
   const original = await chrome.tabs.get(tabId);
+  runMode=policy;
+  if (!original.incognito && original.url && /^https:\/\/yasyadong0[45]\.tv\//.test(original.url))
+    siteKey='mp4-site:'+await digest(new URL(original.url).origin);
   let restoreRoot=false,classic=false;
   pause.hidden=false;
   stage('collect','영상 수집 중','원본 탭을 열어 두세요.');
   if (policy==='smart') {
     const handled=await smart({target,id,token,original,tailDelay,
       cancelled:()=>cancelled, paused:()=>paused, legacy:()=>switchRequested, finish:()=>tailRequested,
+      useAuto() {
+        runMode='start';
+        note.hidden=false;
+        note.textContent='이 사이트에서 더 빨랐던 기존 자동 방식을 사용합니다.';
+      },
+      width(value) { runWidth=value; },
+      reduce() {
+        switchRequested=false;
+        status.textContent='완료 구간은 유지하고 남은 구간을 정상 플레이어에 배정합니다.';
+      },
       report(result,info) {
+        if (info.resumed) wasPaused=true;
+        runDuration=result.duration;
         metrics(result);
         note.hidden=false;
         note.textContent=(info.resumed?'복구 '+info.resumed+'개 · ':'')+(info.store?'보관':'수집')+' '+info.done+' / '+info.total+'개 · 연결 '+info.joined+'개'+(info.learned?' · 사이트 기록 반영':'');
         progress.value=Math.min(99,Math.floor(100*result.end/result.duration));
         document.querySelector('#percent').textContent=progress.value+'%';
-        document.querySelector('#mode').textContent='스마트 · '+(result.helpers+1)+'구간';
+        document.querySelector('#mode').textContent='하이브리드 · '+(result.helpers+1)+'구간';
         document.querySelector('#coverage').textContent=clock(result.end)+' / '+clock(result.duration);
         saveTail.hidden=!result.canSaveTail;
         if (result.canSaveTail) status.textContent='마지막 구간이 '+tailDelay/1000+'초간 멈추면 수집본으로 저장합니다.';
@@ -184,6 +206,7 @@ async function execute() {
         document.querySelector('#coverage').textContent=clock(end??duration)+' / '+clock(duration);
         if (end) progress.value=99;
         stage(end?'partial':'done',end?'수집본 저장 완료':'MP4 저장 완료',end?'마지막 약 '+Math.ceil(duration-end)+'초가 빠진 수집본입니다.':'다운로드 목록에서 확인하세요.');
+        confirmed=!end;
         notify(!!end);
       },
       fallback(error,started,key) {
@@ -222,6 +245,7 @@ async function execute() {
     if (cancelled) break;
     action = 'poll';
     if (!result || !Number.isFinite(result.duration)) throw Error('원본 페이지의 영상 정보를 확인할 수 없습니다.');
+    runDuration=result.duration;
     if (Array.isArray(result.groups) || Array.isArray(result.tracks)) {
       const groups = result.groups;
       tracks = groups ? groups[0] : result.tracks;
@@ -302,7 +326,7 @@ async function execute() {
 }
 try {
   stage('queue','대기열에서 기다리는 중','앞선 작업이 끝나면 자동으로 시작합니다. 원본 탭을 열어 두세요.');
-  await queue(params,controller.signal,execute);
+  await queue(params,controller.signal,async()=>{await execute();await learn().catch(()=>{});});
   if (cancelled) stage('cancel','수집 취소','수집을 취소했습니다.');
 } catch (error) {
   if (cancelled) stage('cancel','수집 취소','수집을 취소했습니다.');
