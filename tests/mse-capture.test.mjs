@@ -162,7 +162,7 @@ test('slow probes roll back and a failed helper alone gets one retry',()=>{
 });
 
 test('manual modes bypass adaptive scheduling',()=>{
-  for(const [mode,count] of [['classic',2],['solo',0]]){
+  for(const [mode,count] of [['classic',2],['fast',2],['solo',0]]){
     const {tick,call}=adaptiveFixture(mode);
     const result=tick(7000,55);
     assert.equal(result.helpers,count);
@@ -198,5 +198,17 @@ test('99% aggregate with a missing middle is never eligible for tail export',()=
   assert.ok(state.end>=3564);
   assert.equal(state.canSaveTail,false);
   assert.equal(call('tail').groups,undefined);
+  call('cancel');
+});
+
+test('a failed extra player leaves the three original ranges running',()=>{
+  const {frames,tick,call}=adaptiveFixture();
+  const original=[...frames];
+  assert.equal(tick(6100,50).helpers,3);
+  const extra=[...frames].find(f=>!original.includes(f));
+  extra.failed=true;
+  assert.equal(tick(500,1).helpers,2);
+  assert.ok(original.every(frame=>frames.has(frame)));
+  assert.equal(tick(6000,55).helpers,2);
   call('cancel');
 });

@@ -207,7 +207,14 @@ export async function saveFullCapture(tracks, title, duration, allowRecovery = t
   } finally { if (writer) await writer.abort().catch(()=>{}); for (const input of inputs) input.dispose(); }
 }
 
-export async function saveParallelCapture(groups,title,duration,partial=false) {
+export async function saveParallelCapture(groups,title,duration,partial=false,fastKey=null) {
+  if (fastKey && !partial) {
+    try {
+      const {assembleFast}=await import('./mse-fast.mjs');
+      const blob=await assembleFast(fastKey,groups,duration);
+      return {url:download(blob,fileName(title,'','','mp4')),fast:true};
+    } catch { /* Keep the original groups for the compatibility muxer. */ }
+  }
   const {joinTrackParts}=await import('./mse-join.mjs');
   const tracks=[];
   try {

@@ -1,7 +1,7 @@
 import {waitForDownload} from './download-utils.mjs';
 import {queue} from './mp4-queue.mjs';
 import {smart} from './mp4-engine.mjs';
-import {diagnose,forget,recordRun,digest} from './mp4-store.mjs';
+import {diagnose,forget,recordRun,digest,siteMode} from './mp4-store.mjs';
 const params = new URLSearchParams(location.hash.slice(1));
 const tabId = Number(params.get('tab')), id = Number(params.get('id'));
 const target = {tabId, documentIds:[params.get('doc')]};
@@ -57,9 +57,9 @@ function notify(partial) {
 
 let fallbackKey,siteKey,runDuration,runWidth=3,runMode,confirmed=false,wasPaused=false;
 async function learn() {
-  if (!confirmed || wasPaused || !siteKey || !(runDuration>=180) || !['smart','start'].includes(runMode)) return;
+  if ((!confirmed && document.body.dataset.state!=='error') || wasPaused || !siteKey || !(runDuration>=180) || !['smart','start','fast','classic','solo'].includes(runMode)) return;
   const profile=(await chrome.storage.local.get(siteKey))[siteKey];
-  await chrome.storage.local.set({[siteKey]:recordRun(profile,runMode,(performance.now()-started)/1000,runDuration,runWidth)});
+  await chrome.storage.local.set({[siteKey]:recordRun(profile,runMode,(performance.now()-started)/1000,runDuration,runWidth,confirmed)});
 }
 async function confirmLegacy(url,partial) {
   if (typeof url!=='string' || !url.startsWith('blob:')) return;
@@ -172,6 +172,14 @@ async function execute() {
   if (!original.incognito && original.url && /^https:\/\/yasyadong0[45]\.tv\//.test(original.url))
     siteKey='mp4-site:'+await digest(new URL(original.url).origin);
   let restoreRoot=false,classic=false;
+  if (policy==='fast' && siteKey) {
+    runMode=siteMode((await chrome.storage.local.get(siteKey))[siteKey]);
+    if (runMode==='classic') {
+      classic=true;
+      note.hidden=false;
+      note.textContent='최근 성공률과 소요 시간을 반영해 기존 3구간으로 시작합니다.';
+    }
+  }
   pause.hidden=false;
   stage('collect','영상 수집 중','원본 탭을 열어 두세요.');
   if (policy==='smart') {
@@ -225,7 +233,7 @@ async function execute() {
     if (handled) return;
   }
   if (restoreRoot) await step('revert');
-  let previousHelpers = 0, last = -1, lastChange = performance.now(), action = restoreRoot?'poll':classic?'classic':['classic','solo'].includes(policy)?policy:'start';
+  let previousHelpers = 0, last = -1, lastChange = performance.now(), action = restoreRoot?'poll':classic?'classic':['fast','classic','solo'].includes(policy)?policy:'start';
   while (!cancelled) {
     if (paused) {
       do { await step('pause'); await new Promise(r=>setTimeout(r,500)); } while(paused&&!cancelled);
@@ -246,6 +254,20 @@ async function execute() {
     action = 'poll';
     if (!result || !Number.isFinite(result.duration)) throw Error('원본 페이지의 영상 정보를 확인할 수 없습니다.');
     runDuration=result.duration;
+    if (runMode==='fast' && result.batch?.length) {
+      const batch=result.batch;
+      note.hidden=false;
+      note.textContent='받은 MP4 조각을 순서대로 검사하고 있습니다.';
+      try {
+        await chrome.scripting.executeScript({target,args:[token,batch],func:async(key,batch)=>{
+          try { await (await import(chrome.runtime.getURL('mse-fast.mjs'))).warmFast(key,batch); }
+          catch { /* Unsupported layouts use the existing remuxer. */ }
+        }});
+      } finally {
+        await chrome.scripting.executeScript({target,world:'MAIN',args:[batch.map(t=>t.url)],
+          func:urls=>globalThis.__videoCatcherMSE?.release(urls)});
+      }
+    }
     if (Array.isArray(result.groups) || Array.isArray(result.tracks)) {
       const groups = result.groups;
       tracks = groups ? groups[0] : result.tracks;
@@ -256,12 +278,12 @@ async function execute() {
       document.querySelector('#coverage').textContent = clock(result.partialEnd ?? result.duration)+' / '+clock(result.duration);
       document.querySelector('#mode').textContent = groups ? groups.length+'구간 병렬 수집' : '단일 구간 수집';
       stage('merge','MP4로 합치는 중','영상과 음성의 길이 및 구간 경계를 확인하고 있어요.');
-      const [save] = await chrome.scripting.executeScript({target, args:[tracks,original.title,result.duration,groups ?? null,Number.isFinite(result.partialEnd)],
-        func:async (tracks,title,duration,groups,partial) => {
+      const [save] = await chrome.scripting.executeScript({target, args:[tracks,original.title,result.duration,groups ?? null,Number.isFinite(result.partialEnd),runMode==='fast'?token:null],
+        func:async (tracks,title,duration,groups,partial,fastKey) => {
           try { const mod = await import(chrome.runtime.getURL('mse-save.mjs'));
-            const saved = groups ? await mod.saveParallelCapture(groups,title,duration,partial)
+            const saved = groups ? await mod.saveParallelCapture(groups,title,duration,partial,fastKey)
               : await mod.saveFullCapture(tracks,title,duration,true,partial);
-            return {ok:true,url:saved?.url,partialEnd:saved?.partialEnd,recovery:saved?.key?saved:null}; }
+            return {ok:true,fast:saved?.fast,url:saved?.url,partialEnd:saved?.partialEnd,recovery:saved?.key?saved:null}; }
           catch (error) { return {error:error.message,retryGroup:error.retryGroup}; }
         }});
       if (!save.result?.ok && groups) {
@@ -274,6 +296,10 @@ async function execute() {
         continue;
       }
       if (!save.result?.ok) throw Error(save.result?.error || 'MP4를 저장하지 못했습니다.');
+      if (runMode==='fast' && groups) {
+        note.hidden=false;
+        note.textContent=save.result.fast?'고속 · MP4 조각 직접 연결':'호환 병합 사용';
+      }
       await confirmLegacy(save.result.url,Number.isFinite(save.result.partialEnd));
       if (Number.isFinite(save.result.partialEnd)) {
         const end=save.result.partialEnd;
@@ -289,7 +315,8 @@ async function execute() {
         break;
       }
       document.querySelector('#coverage').textContent = clock(result.duration)+' / '+clock(result.duration);
-      stage('done','다운로드 요청 완료','브라우저 다운로드 목록에서 파일 저장 결과를 확인하세요.');
+      if (runMode==='fast' && confirmed) stage('done','MP4 저장 완료','Chrome에서 파일 저장을 확인했습니다.');
+      else stage('done','다운로드 요청 완료','브라우저 다운로드 목록에서 파일 저장 결과를 확인하세요.');
       break;
     }
     if (!Number.isFinite(result.end)) throw Error('버퍼 위치를 확인할 수 없습니다.');
@@ -310,7 +337,7 @@ async function execute() {
     const percent = Math.min(99,Math.floor(100*result.end/result.duration));
     progress.value = percent;
     document.querySelector('#coverage').textContent = clock(result.end)+' / '+clock(result.duration);
-    document.querySelector('#mode').textContent = result.helpers ? (result.helpers+1)+'구간 병렬 수집' : '단일 구간 수집';
+    document.querySelector('#mode').textContent = result.helpers ? (runMode==='fast'?'고속 · ':'')+(result.helpers+1)+'구간 병렬 수집' : '단일 구간 수집';
     if (document.body.dataset.state !== 'collect' || fallback)
       stage('collect','영상 수집 중',fallback ? (result.helpers ? '병렬 구간을 줄여 수집을 계속합니다.' : '단일 구간으로 전환했어요. 원본 탭을 열어 두세요.') : '원본 탭을 열어 두세요. 수집 중에는 재생이 일시정지됩니다.');
     if (result.canSaveTail && stalled>=3000 && status.dataset.tail!=='yes') {
@@ -321,12 +348,12 @@ async function execute() {
       status.textContent='수집을 계속하고 있어요. 원본 탭을 열어 두세요.';
     }
     document.querySelector('#percent').textContent = percent+'%';
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await new Promise(resolve => setTimeout(resolve, runMode==='fast'?90:200));
   }
 }
 try {
   stage('queue','대기열에서 기다리는 중','앞선 작업이 끝나면 자동으로 시작합니다. 원본 탭을 열어 두세요.');
-  await queue(params,controller.signal,async()=>{await execute();await learn().catch(()=>{});});
+  await queue(params,controller.signal,execute);
   if (cancelled) stage('cancel','수집 취소','수집을 취소했습니다.');
 } catch (error) {
   if (cancelled) stage('cancel','수집 취소','수집을 취소했습니다.');
@@ -342,6 +369,10 @@ finally {
   close.hidden = false;
   close.onclick = () => window.close();
   cancel.disabled = true;
+  await learn().catch(()=>{});
+  if (runMode==='fast') await chrome.scripting.executeScript({target,args:[token],func:async key=>{
+    (await import(chrome.runtime.getURL('mse-fast.mjs'))).clearFast(key);
+  }}).catch(()=>{});
   await step('cancel').catch(() => {});
   await releaseTracks();
 }

@@ -34,6 +34,7 @@ export class MsePanel {
       const select=$(name);
       if (!select) continue;
       chrome.storage.local.get(name).then(values=>{
+        if (name==='mse-policy' && !values[name]) select.value='fast';
         if ([...select.options].some(opt=>opt.value===values[name])) select.value=values[name];
       });
       select.onchange=()=>chrome.storage.local.set({[name]:select.value});
@@ -84,7 +85,7 @@ export class MsePanel {
     if (!capture.encrypted && capture.documentId && capture.duration > 0) {
       const fast = Object.assign(document.createElement('button'), {type:'button', className:'primary mse-download', textContent:'전체 MP4 다운로드'});
       fast.onclick = async () => {
-        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id, mode:$('mse-policy')?.value || 'smart', delay:$('tail-delay')?.value || '15'});
+        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id, mode:$('mse-policy')?.value || 'fast', delay:$('tail-delay')?.value || '15'});
         fast.disabled = true;
         try {
           const rows=await tasks();
