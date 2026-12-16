@@ -18,16 +18,16 @@ export function tuneWidth(width,speed,previous,trial=false) {
   return Math.min(6,width+1);
 }
 // Keep comparable, confirmed runs only. Normalize by media duration.
-export function recordRun(profile,mode,seconds,duration,width) {
+export function recordRun(profile,mode,seconds,duration,width,success=true) {
   const now=Date.now();
   const runs=(profile?.runs||[]).filter(r=>r.at>now-30*86400000).slice(-11);
-  runs.push({mode,cost:seconds/duration,at:now});
+  runs.push({mode,cost:seconds/duration,success,at:now});
   return {runs,at:now,width:mode==='smart'?width:profile?.width||3};
 }
 export function preferredMode(profile) {
   const scores=new Map();
-  for (const {mode,cost,at} of profile?.runs||[]) {
-    if (at>Date.now()-30*86400000 && cost>0)
+  for (const {mode,cost,at,success} of profile?.runs||[]) {
+    if (success!==false && at>Date.now()-30*86400000 && cost>0)
       scores.set(mode,((scores.get(mode)??cost)+cost)/2);
   }
   const auto=scores.get('start');
@@ -89,4 +89,17 @@ export async function inventory(clear=false) {
     };
   });
   return groups;
+}
+
+export function siteMode(profile) {
+  const recent=(profile?.runs||[]).filter(r=>r.at>Date.now()-30*86400000);
+  const score=mode=>{
+    const runs=recent.filter(r=>r.mode===mode);
+    const ok=runs.filter(r=>r.success!==false && r.cost>0);
+    if (!ok.length) return Infinity;
+    const avg=ok.reduce((sum,r)=>sum+r.cost,0)/ok.length;
+    return avg*runs.length/ok.length;
+  };
+  if (recent.filter(r=>r.mode==='fast').length<2) return 'fast';
+  return score('classic')*1.1<score('fast')?'classic':'fast';
 }

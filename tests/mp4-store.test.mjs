@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {plan,initialWidth,tuneWidth,preferredMode,recordRun,nextIndex,digest,diagnose} from '../extension/mp4-store.mjs';
+import {plan,initialWidth,tuneWidth,preferredMode,siteMode,recordRun,nextIndex,digest,diagnose} from '../extension/mp4-store.mjs';
 
 test('MP4 timeline stays contiguous and overlaps only for stitching',()=>{
   for (const duration of [180,599.83,1962.02,1975,86400]) {
@@ -42,4 +42,13 @@ test('hybrid compares time per media second and skips overlapping seeks',()=>{
   assert.equal(preferredMode(both),'start');
   assert.equal(preferredMode(recordRun(first,'start',64,300,3)),'smart');
   assert.equal(nextIndex([{start:140},{start:310}],160),1);
+});
+
+test('site recommendations count failures, ignore stale runs and retain explicit modes',()=>{
+  const ok=recordRun(null,'classic',62,1610,3);
+  const quick=recordRun(ok,'fast',55,1610,3);
+  assert.equal(siteMode(quick),'fast');
+  const failed=recordRun(quick,'fast',10,1610,3,false);
+  assert.equal(siteMode(failed),'classic');
+  assert.equal(siteMode({runs:failed.runs.map(r=>({...r,at:0}))}),'fast');
 });
