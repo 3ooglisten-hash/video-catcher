@@ -46,3 +46,13 @@
   .transfer dd { font-size: 14px; }
   #strategy { gap: 6px; }
 }
+[data-state="partial"] { --tone: var(--warning); }
+#save-tail { width: 100%; margin-bottom: 16px; }
+#plot { margin: 18px 0 0; color: var(--muted); font-size: 12px; }
+#chart { display: block; width: 100%; height: 50px; background: repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 24px); }
+#checkpoint, #diagnosis { font-size: 13px; line-height: 1.6; margin: 12px 0; overflow-wrap: anywhere; }
+#diagnosis { color: var(--warning); background: var(--warning-bg); padding: 12px; border-radius: 12px; }
+#pause { color: var(--accent-ink); background: var(--accent-soft); }
+.transfer main { padding-top: clamp(24px, 5vh, 70px); }
+.outcome { flex-wrap: wrap; gap: 10px; }
+.outcome #status { flex: 1 1 240px; }

@@ -6,6 +6,8 @@
 
 [다운로드](https://github.com/3ooglisten-hash/video-catcher/releases) · [사용 안내](extension/README.ko.txt) · [문제 제보](https://github.com/3ooglisten-hash/video-catcher/issues)
 
+스마트 MP4는 대기열과 자동 파일명을 지원하고 저장 확인 후 알림 권한으로 완료를 알립니다. 지원 플레이어에서는 브라우저를 다시 연 뒤 같은 영상에서 스마트 다운로드를 누르면 임시 보관한 완료 구간을 재사용합니다. 대기 작업은 다시 추가하세요. 기존 방식도 선택할 수 있습니다.
+
 ## 빠른 시작
 
 Chrome·Edge **142 이상**이 필요합니다.

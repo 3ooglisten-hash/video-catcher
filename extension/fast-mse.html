@@ -19,6 +19,7 @@
       </div>
       <div class="readout"><h1 id="phase">영상 확인 중</h1><strong id="percent"></strong></div>
       <progress id="progress" max="100" aria-labelledby="phase"></progress>
+      <figure id="plot" hidden><figcaption>수집 속도 · 최근 60초</figcaption><canvas id="chart" width="1080" height="100" aria-label="최근 수집 속도 변화"></canvas></figure>
       <dl>
         <div><dt>수집 방식</dt><dd id="mode">확인 중</dd></div>
         <div><dt>수집 분량 / 전체 길이</dt><dd id="coverage">—</dd></div>
@@ -31,9 +32,13 @@
         <span id="policy"></span>
         <button type="button" id="legacy">기존 방식으로 전환</button>
       </div>
+      <p id="checkpoint" class="small-note" hidden></p>
+      <p id="diagnosis" hidden></p>
+      <button id="save-tail" type="button" class="primary" hidden>지금까지 저장</button>
       <div class="outcome">
         <p id="status" role="status">원본 탭에 연결하고 있어요.</p>
         <button id="recover" type="button" class="primary" hidden>수집본 저장</button>
+        <button id="pause" hidden>일시정지</button>
         <button id="cancel" type="button">수집 취소</button>
         <button id="close" type="button" class="primary" hidden>탭 닫기</button>
       </div>
