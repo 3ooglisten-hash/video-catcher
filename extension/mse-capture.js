@@ -374,7 +374,7 @@
       if (!Number.isFinite(video.duration) || video.duration <= 0) throw Error('전체 길이를 확인할 수 없습니다.');
       if (!reader) {
         const needsStart = video.buffered.length && video.buffered.start(0) > 0.2;
-        if (!['start','classic','solo'].includes(action) || !video.buffered.length || (needsStart && video.duration > 180))
+        if (!['start','classic','solo'].includes(action) || !video.buffered.length || (needsStart && video.duration > 180 && !range?.reuse))
           throw Error('영상 시작 구간이 필요합니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.');
         const start = range?.start ?? 0, stop = range?.stop ?? video.duration;
         if (!Number.isFinite(start+stop) || start<0 || stop<=start || stop>video.duration+0.25) throw Error('잘못된 수집 범위입니다.');

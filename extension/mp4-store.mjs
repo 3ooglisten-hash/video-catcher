@@ -10,12 +10,34 @@ export function plan(duration) {
 export function initialWidth(count,profile,connection={}) {
   const slow=connection.saveData || ['slow-2g','2g','3g'].includes(connection.effectiveType);
   const learned=profile && profile.at>Date.now()-30*86400000 && Number.isInteger(profile.width);
-  return Math.min(count,slow?3:learned?Math.max(3,Math.min(6,profile.width)):count>=10?6:4);
+  return Math.min(count,slow?3:learned?Math.max(3,Math.min(4,profile.width)):3);
 }
 export function tuneWidth(width,speed,previous,trial=false) {
   if (!(speed>0)) return Math.max(3,width-1);
   if (previous && speed<previous*(trial?1.05:0.78)) return Math.max(3,width-1);
   return Math.min(6,width+1);
+}
+// Keep comparable, confirmed runs only. Normalize by media duration.
+export function recordRun(profile,mode,seconds,duration,width) {
+  const now=Date.now();
+  const runs=(profile?.runs||[]).filter(r=>r.at>now-30*86400000).slice(-11);
+  runs.push({mode,cost:seconds/duration,at:now});
+  return {runs,at:now,width:mode==='smart'?width:profile?.width||3};
+}
+export function preferredMode(profile) {
+  const scores=new Map();
+  for (const {mode,cost,at} of profile?.runs||[]) {
+    if (at>Date.now()-30*86400000 && cost>0)
+      scores.set(mode,((scores.get(mode)??cost)+cost)/2);
+  }
+  const auto=scores.get('start');
+  return auto && auto*1.1<scores.get('smart')?'start':'smart';
+}
+export function nextIndex(waiting,last) {
+  if (last==null || !waiting.length) return 0;
+  // Prefer a forward seek, leaving a gap beyond the last buffered segment.
+  const i=waiting.findIndex(t=>t.start>last+20);
+  return i<0?0:i;
 }
 export function diagnose(message) {
   if (/Quota|disk|공간|저장소/i.test(message)) return '저장 공간이 부족하거나 브라우저가 임시 저장을 제한했습니다. 보관분을 정리하거나 단일 구간을 선택하세요.';

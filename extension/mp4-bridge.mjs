@@ -30,7 +30,7 @@ export async function poolStep(id,token,op,task) {
           hashes.push([...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].join('.'));
         }
         v.pause();
-        globalThis[key]={slots:new Map(),duration:v.duration,source:v.currentSrc};
+        globalThis[key]={slots:new Map(),idle:[],duration:v.duration,source:v.currentSrc};
         return {duration:v.duration,hashes:hashes.sort(),connection:navigator.connection?.effectiveType};
       } finally { api.release(captured.tracks.map(t=>t.url)); }
     }
@@ -48,10 +48,20 @@ export async function poolStep(id,token,op,task) {
     clearTimeout(pool.timer);
     function close() {
       for (const slot of slots.values()) release(slot);
+      for (const slot of pool.idle) slot.frame.remove();
       delete globalThis[key];
     }
     if (op==='close') { close(); return; }
     pool.timer=setTimeout(close,180000);
+    if (op==='park') {
+      const slot=slots.get(task.i);
+      if (slot?.frame?.isConnected && slot.urls) {
+        slot.api.release(slot.urls);
+        slots.delete(slot.i);
+        pool.idle.push({frame:slot.frame,api:slot.api,id:slot.id});
+      } else release(slot);
+      return;
+    }
     if (op==='release') { release(slots.get(task.i)); return; }
     if (api.recordableUrl(id)!==pool.source) throw Error('원본 영상 변경');
     if (op==='pause' || op==='resume') {
@@ -67,8 +77,27 @@ export async function poolStep(id,token,op,task) {
     if (!slot) {
       slot={i:task.i};
       if (!task.i) { slot.api=api; slot.id=id; pool.head=true; }
-      else {
-        if (slots.size>=6) throw Error('동시 수집 한도');
+      else if (task.root) {
+        api.readAhead(id,token,'cancel');
+        pool.head=false;
+        slot.api=api;
+        slot.id=id;
+      } else if (pool.idle.length && !task.fresh) {
+        const index=pool.idle.findIndex(item=>{
+          const v=item.frame.contentDocument?.querySelector('video');
+          if (!v || v.error) return false;
+          for (let j=0;j<v.buffered.length;j++)
+            if (v.buffered.start(j)<task.stop && v.buffered.end(j)>task.start) return false;
+          return true;
+        });
+        if (index<0) {
+          pool.idle.shift().frame.remove();
+          throw Error('보조 구간 버퍼 겹침');
+        }
+        Object.assign(slot,pool.idle.splice(index,1)[0]);
+      } else {
+        if (slots.size+pool.idle.length>=6 && pool.idle.length) pool.idle.shift().frame.remove();
+        if (slots.size+pool.idle.length>=6) throw Error('동시 수집 한도');
         const frame=document.createElement('iframe');
         frame.hidden=true;
         frame.setAttribute('sandbox','allow-scripts allow-same-origin');
@@ -83,6 +112,7 @@ export async function poolStep(id,token,op,task) {
       const doc=slot.frame.contentDocument;
       if (!slot.frame.isConnected || (doc && doc.URL!=='about:blank' && doc.URL!==location.href)) throw Error('보조 프레임 변경');
       const player=doc?.querySelector('video');
+      if (player?.error) throw Error('보조 플레이어 재생 오류');
       if (!player?.buffered.length || !Number.isFinite(player.duration)) return null;
       if (player.mediaKeys || Math.abs(player.duration-pool.duration)>0.25 || doc.querySelectorAll('video').length!==1)
         throw Error('트랙 구성이 다릅니다.');
@@ -93,7 +123,7 @@ export async function poolStep(id,token,op,task) {
       }
     }
     const action=!slot.started?'start':op==='tail'?'tail':'poll';
-    const result=slot.api.readAhead(slot.id,token,action,{start:task.start,stop:task.stop,retain:!task.i});
+    const result=slot.api.readAhead(slot.id,token,action,{start:task.start,stop:task.stop,retain:!task.i,reuse:task.i>0});
     slot.started=true;
     if (result.tracks) slot.urls=result.tracks.map(t=>t.url);
     return result;

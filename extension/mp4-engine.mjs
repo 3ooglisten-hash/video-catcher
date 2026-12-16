@@ -1,4 +1,4 @@
-import {plan,initialWidth,tuneWidth,digest,restore,forget,checkpoint,inventory} from './mp4-store.mjs';
+import {plan,initialWidth,tuneWidth,preferredMode,nextIndex,digest,restore,forget,checkpoint,inventory} from './mp4-store.mjs';
 import {poolStep,blobSlice} from './mp4-bridge.mjs';
 import {fragmentIndex,findJoin} from './mse-join.mjs';
 import {saveFullCapture} from './mse-save.mjs';
@@ -18,10 +18,6 @@ export async function smart(ctx) {
   const store=!original.incognito;
   const site='mp4-site:'+await digest(new URL(original.url).origin);
   const profile=store?(await chrome.storage.local.get(site))[site]:null;
-  if (profile?.classic && profile.at>Date.now()-86400000) {
-    ctx.fallback(null,false);
-    return false;
-  }
   const info=await call('probe').catch(()=>null);
   if (!info) return false;
   const {duration,hashes,connection}=info;
@@ -44,7 +40,7 @@ export async function smart(ctx) {
       repaired.add(next);
       bytes=Math.max(0,bytes-pieces.get(next).tracks.reduce((size,t)=>size+t.blob.size,0));
       pieces.delete(next);
-      waiting.unshift({...tasks[next],retried:true});
+      waiting.unshift({...tasks[next],retried:true,fresh:true});
       retries++;
       sample=null;
     }
@@ -84,19 +80,23 @@ export async function smart(ctx) {
     }
     return {mime:track.mime,blob:new Blob(parts)};
   }
-  let sample,previous=0,trial=false,peak=width;
+  let sample,previous=0,trial=false,peak=width,ceiling=6;
+  let rescue=false,limited=false;
+  const idleStops=[];
   const inflight=new Set();
   async function transfer(slot) {
     const task=slot.task;
     if (slot.ready) return;
     const result=await call(slot.finish?'tail':'poll',task);
     if (result?.tracks) {
+      slot.copying=true;
       if (!Array.isArray(result.tracks) || !result.tracks.length || result.tracks.length>2) throw Error('트랙 구성 오류');
       const tracks=[];
       for (const t of result.tracks) tracks.push(await copy(t));
       const part={i:task.i,tracks};
       if (store && !Number.isFinite(result.partialEnd)) await checkpoint(key,part);
-      await call('release',task);
+      await call(task.root?'release':'park',task);
+      if (task.i) idleStops.push({stop:task.stop,root:!!task.root});
       if (Number.isFinite(result.partialEnd)) partial=true;
       bytes+=tracks.reduce((sum,t)=>sum+t.blob.size,0);
       slot.ready=part;
@@ -111,6 +111,8 @@ export async function smart(ctx) {
     const tail=task.i===tasks.length-1 && result?.canSaveTail && slot.end>=duration*.99;
     if (slot.finish && elapsed>ctx.tailDelay+5000) throw Error("마지막 구간 응답 지연");
     if (tail && pieces.size===tasks.length-1 && (elapsed>=ctx.tailDelay || ctx.finish())) slot.finish=true;
+    const stalled=[...running.values()].filter(s=>!s.copying && !s.ready && !s.finish && performance.now()-s.changed>8000);
+    if (!tail && task.i && !task.root && stalled.length>=2 && elapsed>8000) throw Error('보조 구간 동시 지연');
     if (!tail && elapsed>20000) throw Error('보조 구간 응답 지연');
   }
   function run(slot) {
@@ -127,11 +129,20 @@ export async function smart(ctx) {
       for (const part of await restore(key)) if (tasks[part.i]) pieces.set(part.i,part);
     }
     resumed=pieces.size;
+    if (!resumed && preferredMode(profile)==='start') {
+      ctx.useAuto();
+      return false;
+    }
     waiting.push(...tasks.filter(t=>!pieces.has(t.i)));
     await appendReady();
     while (pieces.size<tasks.length) {
       if (ctx.cancelled()) return true;
-      if (ctx.legacy()) throw Error('기존 방식 선택');
+      if (ctx.legacy() && !rescue) {
+        if (!pieces.size) throw Error('기존 방식 선택');
+        rescue=true;
+        width=ceiling=1;
+        ctx.reduce();
+      }
       if (ctx.paused()) {
         await call('pause');
         while (ctx.paused() && !ctx.cancelled()) { await delay(1000); await call('pause'); }
@@ -143,11 +154,29 @@ export async function smart(ctx) {
       for (const [i,slot] of running) {
         if (slot.busy) continue;
         if (slot.error) {
-          if (!i || slot.task.retried || slot.error.name==='QuotaExceededError') throw slot.error;
+          if (!i || (slot.task.attempts||0)>=3 || slot.error.name==='QuotaExceededError') throw slot.error;
+          const lost=!idleStops.length && running.size===1;
+          delete slot.task.root;
           await call('release',slot.task);
           running.delete(i);
-          waiting.unshift({...slot.task,retried:true});
-          retries++; width=Math.max(3,width-1); sample=null;
+          // A disconnected frame or a last player unable to seek backwards
+          // needs one clean reader, not a replay of all validated pieces.
+          if (lost && slot.task.fresh) throw slot.error;
+          if (!slot.task.fresh && (lost || /프레임 변경/.test(slot.error.message))) {
+            const task={...slot.task,fresh:true,retried:true};
+            running.set(i,{task,end:task.start,bytes:0,changed:performance.now()});
+            retries++; sample=null;
+            continue;
+          }
+          // Keep all live players. A failed expansion is not evidence that
+          // the original three workers need to stop.
+          limited=true;
+          const healthy=running.size+idleStops.length;
+          width=ceiling=Math.max(1,Math.min(width,healthy));
+          if (!healthy) rescue=true;
+          ctx.reduce();
+          waiting.unshift({...slot.task,retried:true,attempts:(slot.task.attempts||0)+1});
+          retries++; sample=null;
         } else if (slot.ready) {
           pieces.set(i,slot.ready);
           running.delete(i);
@@ -155,7 +184,13 @@ export async function smart(ctx) {
         }
       }
       while (waiting.length && running.size<width) {
-        const task=waiting.shift();
+        if (limited && !rescue && !idleStops.length && running.size) break;
+        const free=waiting[0]?.fresh?null:idleStops.shift();
+        const [task]=waiting.splice(nextIndex(waiting,free?.stop),1);
+        if (task.i && (free?.root || rescue && !free && !rootStarted)) {
+          task.root=true;
+          rootStarted=false;
+        }
         if (!task.i) rootStarted=true;
         running.set(task.i,{task,end:task.start,bytes:0,changed:performance.now()});
       }
@@ -168,10 +203,11 @@ export async function smart(ctx) {
         if (!slot.ready) received+=slot.bytes;
       }
       if (!sample) sample={now,end};
-      if (now-sample.now>=2600 && running.size===width && waiting.length) {
+      if (now-sample.now>=5000 && running.size===width && waiting.length && !rescue && !limited && [...running.values()].every(s=>s.end>s.task.start && !s.copying)) {
         const speed=(end-sample.end)*1000/(now-sample.now);
         if (speed>bestSpeed) { best=width; bestSpeed=speed; }
-        const desired=tuneWidth(width,speed,previous,trial);
+        if (trial && speed<previous*1.05) ceiling=Math.min(ceiling,width-1);
+        const desired=Math.min(ceiling,tuneWidth(width,speed,previous,trial));
         trial=desired>width;
         previous=speed;
         width=desired;
@@ -179,8 +215,8 @@ export async function smart(ctx) {
         sample={now,end};
       }
       const tail=running.get(tasks.length-1);
-      ctx.report({duration,end:Math.min(duration,end),bytes:received,helpers:width-1,active:running.size,
-        retries,adaptive:true,canSaveTail:!!tail && tail.end>=duration*.99 && pieces.size===tasks.length-1},
+      ctx.report({duration,end:Math.min(duration,end),bytes:received,helpers:Math.max(width,running.size)-1,active:running.size,
+        retries,adaptive:!rescue,canSaveTail:!!tail && tail.end>=duration*.99 && pieces.size===tasks.length-1},
         {resumed,total:tasks.length,done:pieces.size,joined:next,store,learned:profile?.at>Date.now()-30*86400000});
       if (running.size) await delay(160);
     }
@@ -188,7 +224,7 @@ export async function smart(ctx) {
     ctx.merge();
     if (!assembled.size || next!==tasks.length) throw Error('빠진 구간이 있습니다.');
     const tracks=Array.from(assembled,([mime,{slices,index,start}])=>({mime,blob:new Blob([...slices,index.blob.slice(start)])}));
-    const output=await saveFullCapture(tracks,original.title,duration,false,partial,true);
+    const output=await saveFullCapture(tracks,original.title,duration,false,partial,true,store);
     const filename=(output.partialEnd?'수집본_':'')+fileName(original.title,'','','mp4');
     const url=URL.createObjectURL(output.blob);
     delivering=true;
@@ -198,7 +234,7 @@ export async function smart(ctx) {
     } finally { URL.revokeObjectURL(url); }
     if (store) {
       await forget(key).catch(()=>{});
-      await chrome.storage.local.set({[site]:{width:retries?3:best,at:Date.now()}}).catch(()=>{});
+      ctx.width(retries?3:best);
     }
     ctx.success(output.partialEnd,duration,peak);
     return true;
@@ -209,15 +245,13 @@ export async function smart(ctx) {
     await Promise.allSettled(inflight);
     await call('close').catch(()=>{});
     if (store && /경계|화질|트랙|빠진/.test(error.message)) await forget(key).catch(()=>{});
-    if (store && !ctx.legacy() && /보조|경계|트랙|화질/.test(error.message)) {
-      await chrome.storage.local.set({[site]:{width:3,at:Date.now(),classic:true}}).catch(()=>{});
-    }
     ctx.fallback(error,rootStarted,key);
     return false;
   } finally {
     stopped=true;
     await Promise.allSettled(inflight);
     await call('close').catch(()=>{});
+    if (store && navigator.storage?.getDirectory) await navigator.storage.getDirectory().then(root=>root.removeEntry('vc-hybrid-output.tmp')).catch(()=>{});
     if (ctx.cancelled() && store) await forget(key).catch(()=>{});
   }
 }

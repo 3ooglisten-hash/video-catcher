@@ -139,9 +139,10 @@ export function resolveCapture(key, save) {
   return result;
 }
 
-export async function saveFullCapture(tracks, title, duration, allowRecovery = true, partial = false, returnBlob = false) {
+export async function saveFullCapture(tracks, title, duration, allowRecovery = true, partial = false, returnBlob = false, disk = false) {
   if (!Number.isFinite(duration) || duration <= 0) throw Error('영상 길이가 유효하지 않습니다.');
   const inputs = [], parts = [];
+  let writer,file;
   let bytes = 0;
   try {
     for (const track of tracks) {
@@ -158,11 +159,34 @@ export async function saveFullCapture(tracks, title, duration, allowRecovery = t
       bytes += blob.size;
       inputs.push(new Input({source:new BlobSource(blob), formats:ALL_FORMATS}));
     }
-    const target = new AppendOnlyStreamTarget(new WritableStream({write(chunk) { parts.push(new Blob([chunk])); }}));
+    // Write fragmented MP4 as packets arrive. Only the extension's serialized
+    // job owns this scratch file. The next run overwrites interrupted output.
+    if (disk && returnBlob && bytes>8*1024**2 && location.protocol==='chrome-extension:') {
+      try {
+        const root=await navigator.storage.getDirectory();
+        file=await root.getFileHandle('vc-hybrid-output.tmp',{create:true});
+        writer=await file.createWritable();
+      } catch { file=null; }
+    }
+    let buffered=0;
+    async function flush() {
+      if (!writer || !parts.length) return;
+      await writer.write(new Blob(parts));
+      parts.length=0;
+      buffered=0;
+    }
+    const target = new AppendOnlyStreamTarget(new WritableStream({
+      write(chunk) {
+        parts.push(new Blob([chunk]));
+        buffered+=chunk.byteLength;
+        if (writer && buffered>=4*1024**2) return flush();
+      }
+    }));
     const ends = [];
     await remux(inputs,new Mp4OutputFormat({fastStart:'fragmented'}),{target,duration,ends,
       orderShortCapture:duration<=180 && bytes<=32*1024**2});
-    const blob = new Blob(parts,{type:'video/mp4'});
+    if (writer) { await flush(); await writer.close(); writer=null; }
+    const blob = file?new Blob([await file.getFile()],{type:'video/mp4'}):new Blob(parts,{type:'video/mp4'});
     // Use the encoded timestamps after gap validation, never the rounded UI percentage.
     if (partial && ends.length && ends.every(({end}) => end>=duration*0.99 && end<=duration+0.25)) {
       const partialEnd=Math.min(...ends.map(t=>t.end));
@@ -180,7 +204,7 @@ export async function saveFullCapture(tracks, title, duration, allowRecovery = t
     }
     if (returnBlob) return {blob};
     return {url:download(blob,fileName(title,'','','mp4'))};
-  } finally { for (const input of inputs) input.dispose(); }
+  } finally { if (writer) await writer.abort().catch(()=>{}); for (const input of inputs) input.dispose(); }
 }
 
 export async function saveParallelCapture(groups,title,duration,partial=false) {
