@@ -171,3 +171,32 @@ test('manual modes bypass adaptive scheduling',()=>{
     call('cancel');
   }
 });
+
+test('tail export requires 99% and an explicit finish, normal playback may still complete',()=>{
+  const {tick,call}=adaptiveFixture('solo');
+  assert.equal(tick(100,3558).canSaveTail,false);
+  assert.equal(call('tail').tracks,undefined);
+  assert.equal(tick(200,1).canSaveTail,true);
+  assert.equal(call('poll').tracks,undefined);
+  const partial=call('tail');
+  assert.equal(partial.partialEnd,3564);
+  assert.equal(partial.tracks.length,1);
+  const normal=adaptiveFixture('solo');
+  normal.tick(300,3560);
+  const full=normal.tick(300,35);
+  assert.equal(full.partialEnd,undefined);
+  assert.equal(full.tracks.length,1);
+});
+
+test('99% aggregate with a missing middle is never eligible for tail export',()=>{
+  const {frames,call,tick}=adaptiveFixture('classic');
+  const [middle,last]=frames;
+  middle.end=2400;
+  last.end=3590;
+  middle.increment=last.increment=0;
+  const state=tick(100,1203);
+  assert.ok(state.end>=3564);
+  assert.equal(state.canSaveTail,false);
+  assert.equal(call('tail').groups,undefined);
+  call('cancel');
+});

@@ -19,6 +19,7 @@ function download(blob, name) {
   link.click();
   // Revoking too early cancels a download that has not started reading yet.
   setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
+  return url;
 }
 
 function extensionOf(mime) {
@@ -132,18 +133,23 @@ const pending = new Map();
 export function resolveCapture(key, save) {
   const item = pending.get(key);
   if (!item) return false;
-  if (save) download(item.blob,item.name);
+  const result=save?download(item.blob,item.name):true;
   clearTimeout(item.timer);
   pending.delete(key);
-  return true;
+  return result;
 }
 
-export async function saveFullCapture(tracks, title, duration, allowRecovery = true) {
+export async function saveFullCapture(tracks, title, duration, allowRecovery = true, partial = false, returnBlob = false) {
   if (!Number.isFinite(duration) || duration <= 0) throw Error('영상 길이가 유효하지 않습니다.');
   const inputs = [], parts = [];
   let bytes = 0;
   try {
     for (const track of tracks) {
+      if (track.blob instanceof Blob) {
+        bytes+=track.blob.size;
+        inputs.push(new Input({source:new BlobSource(track.blob),formats:ALL_FORMATS}));
+        continue;
+      }
       const url = new URL(track.url);
       if (url.protocol !== 'blob:' || url.origin !== location.origin) throw Error('원본 프레임의 트랙을 찾을 수 없습니다.');
       const response = await fetch(url);
@@ -157,6 +163,13 @@ export async function saveFullCapture(tracks, title, duration, allowRecovery = t
     await remux(inputs,new Mp4OutputFormat({fastStart:'fragmented'}),{target,duration,ends,
       orderShortCapture:duration<=180 && bytes<=32*1024**2});
     const blob = new Blob(parts,{type:'video/mp4'});
+    // Use the encoded timestamps after gap validation, never the rounded UI percentage.
+    if (partial && ends.length && ends.every(({end}) => end>=duration*0.99 && end<=duration+0.25)) {
+      const partialEnd=Math.min(...ends.map(t=>t.end));
+      if (returnBlob) return {blob,partialEnd};
+      const url=download(blob,'수집본_'+fileName(title,'','','mp4'));
+      return {partialEnd,url};
+    }
     if (ends.some(({end}) => Math.abs(end-duration) > 0.25)) {
       // A failed parallel join must still retry with the original player.
       if (!allowRecovery) throw Error('병렬 수집 트랙 길이가 다릅니다.');
@@ -165,11 +178,12 @@ export async function saveFullCapture(tracks, title, duration, allowRecovery = t
       pending.set(key,{blob,name:'수집본_'+fileName(title,'','','mp4'),timer});
       return {key,ends};
     }
-    download(blob,fileName(title,'','','mp4'));
+    if (returnBlob) return {blob};
+    return {url:download(blob,fileName(title,'','','mp4'))};
   } finally { for (const input of inputs) input.dispose(); }
 }
 
-export async function saveParallelCapture(groups,title,duration) {
+export async function saveParallelCapture(groups,title,duration,partial=false) {
   const {joinTrackParts}=await import('./mse-join.mjs');
   const tracks=[];
   try {
@@ -188,7 +202,7 @@ export async function saveParallelCapture(groups,title,duration) {
       }
       tracks.push({mime,url:URL.createObjectURL(await joinTrackParts(blobs))});
     }
-    await saveFullCapture(tracks,title,duration,false);
+    return await saveFullCapture(tracks,title,duration,false,partial);
   } finally { for (const track of tracks) URL.revokeObjectURL(track.url); }
 }
 

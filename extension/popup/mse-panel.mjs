@@ -1,5 +1,6 @@
 // Popup [재생 기록 저장] panel for blob: (MediaSource) players. The page's
 // appended media is recorded by mse-capture.js; saving remuxes it in the page.
+import {tasks,showJobs} from '../mp4-queue.mjs';
 import {$} from '../ui/dom.mjs';
 import {formatBytes} from '../media.mjs';
 import {offerPlaybackRecording} from '../playback-recording.mjs';
@@ -25,6 +26,18 @@ function warning(capture) {
 export class MsePanel {
   constructor(controller) {
     this.controller = controller;
+    showJobs().catch(()=>{});
+    chrome.storage.onChanged.addListener((changes,area)=>{
+      if (area==='session' && Object.keys(changes).some(k=>k.startsWith('mp4-task:'))) showJobs().catch(()=>{});
+    });
+    for (const name of ['mse-policy','tail-delay']) {
+      const select=$(name);
+      if (!select) continue;
+      chrome.storage.local.get(name).then(values=>{
+        if ([...select.options].some(opt=>opt.value===values[name])) select.value=values[name];
+      });
+      select.onchange=()=>chrome.storage.local.set({[name]:select.value});
+    }
     this.fingerprint = '';
     this.busy = false;
   }
@@ -71,11 +84,15 @@ export class MsePanel {
     if (!capture.encrypted && capture.documentId && capture.duration > 0) {
       const fast = Object.assign(document.createElement('button'), {type:'button', className:'primary mse-download', textContent:'전체 MP4 다운로드'});
       fast.onclick = async () => {
-        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id, mode:$('mse-policy')?.value || 'start'});
+        const params = new URLSearchParams({tab:this.controller.tab.id, doc:capture.documentId, id:capture.id, mode:$('mse-policy')?.value || 'smart', delay:$('tail-delay')?.value || '15'});
         fast.disabled = true;
         try {
+          const rows=await tasks();
+          const existing=rows.find(row=>row.source===capture.documentId+'-'+capture.id);
+          if (existing) { fast.disabled=false; await chrome.tabs.update(existing.tab,{active:true}); return; }
           await chrome.tabs.create({url:chrome.runtime.getURL('fast-mse.html') + '#' + params, active:false});
-          this.controller.setStatus('전체 MP4 수집을 시작했습니다. 새 작업 탭에서 진행률과 결과를 확인하세요.');
+          this.controller.setStatus(rows.length?'대기열에 추가했습니다. 원본 탭을 열어 두세요.':'전체 MP4 수집을 시작했습니다. 작업 탭에서 진행률을 확인하세요.');
+          fast.disabled=false;
         } catch (error) {
           fast.disabled = false;
           this.controller.setStatus(error.message, true);

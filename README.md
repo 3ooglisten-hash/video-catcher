@@ -6,6 +6,8 @@
 
 Video Catcher is a Manifest V3 extension for Chrome and Edge 142+ with a Korean interface. Use it to save media you own or have permission to download. It supports direct files, supported HLS streams, separate audio tracks, SRT subtitles and queued downloads. Interrupted transfers can reuse completed ranges when the source supports recovery.
 
+Smart MP4 mode queues captures, names files automatically and uses the notifications permission for confirmed downloads. On supported players, reopen the same video and start Smart again to recover completed intervals stored locally for up to three days before cleanup on next access. Queued items must be added again after restart. Legacy modes remain available.
+
 ## Install and try it
 
 1. Extract the **installation ZIP** from Releases. In a source checkout, use the `extension/` directory instead.

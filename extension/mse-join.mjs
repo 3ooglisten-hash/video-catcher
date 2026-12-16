@@ -16,7 +16,7 @@ function boxHeader(data, at) {
   if (!Number.isSafeInteger(size) || size < header) throw mismatch();
   return {type,size,header};
 }
-async function fragmentIndex(blob) {
+export async function fragmentIndex(blob) {
   const fragments=[];
   let moof, initEnd=0, offset=0, blockStart=-1, block=new Uint8Array();
   while (offset<blob.size) {
@@ -67,7 +67,7 @@ async function trackMetadata(index,fragment) {
   if (!foundTrack) throw mismatch();
   return data;
 }
-async function findJoin(left,right) {
+export async function findJoin(left,right) {
   if (!equal(left.init,right.init)) throw mismatch();
   for (const a of left.fragments.slice(-48).reverse()) {
     for (const b of right.fragments.slice(0,64)) {
